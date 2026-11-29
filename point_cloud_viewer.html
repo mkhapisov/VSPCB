@@ -1,0 +1,838 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Point cloud viewer</title>
+  <style>
+    :root{color-scheme:dark;font-family:"Segoe UI",system-ui,sans-serif;color:#edf2fb;background:#0e1420;
+      --line:#293448;--muted:#a6b4cb;--accent:#9dc0ff;--panel:#151e2d;--radius:8px}
+    *{box-sizing:border-box} [hidden]{display:none!important}
+    body{margin:0;height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr)}
+    header{display:flex;min-height:66px;align-items:center;justify-content:space-between;gap:14px;
+      padding:12px 24px;background:#101826;border-bottom:1px solid var(--line)}
+    h1,h2{margin:0} h1{font-size:21px;font-weight:650;letter-spacing:-.45px}
+    h2{font-size:14px;font-weight:650} p{margin:0}
+    .open,button,select{font:inherit;color:inherit;border-radius:var(--radius);border:1px solid var(--line);
+      background:#1b2739;min-height:36px}
+    .open,button{padding:7px 13px;cursor:pointer} .open{background:#253c61;border-color:#426698;font-size:14px;font-weight:600}
+    button:hover,.open:hover{background:#2c4161} :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+    .open:focus-within{outline:2px solid var(--accent);outline-offset:3px}
+    .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+    main{display:grid;grid-template-columns:264px minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-height:0}
+    aside{min-width:0;padding:22px 17px;background:var(--panel);border-right:1px solid var(--line);overflow:auto}
+    section+section{margin-top:24px;padding-top:22px;border-top:1px solid var(--line)}
+    #scenes{display:grid;gap:5px;margin-top:11px} .dataset{color:var(--muted);font-size:12px;margin:9px 6px 3px}
+    .scene{width:100%;text-align:left;background:transparent;border-color:transparent;padding:7px 9px;font-size:13px}
+    .scene[aria-pressed=true]{background:#243650;border-color:#496991;color:#e6efff}
+    .control{display:grid;gap:7px;margin-top:15px;font-size:13px} .row{display:flex;justify-content:space-between;gap:8px;align-items:center}
+    select{width:100%;padding:6px 8px} select:disabled,input:disabled{opacity:.55;cursor:default}
+    input[type=range]{width:100%} input[type=range],input[type=checkbox]{accent-color:#92b6ff}
+    .hint,.value,#count{font-size:12px;color:var(--muted);line-height:1.55}
+    .stage{display:grid;min-width:0;min-height:0;grid-template-rows:auto minmax(0,1fr) auto}
+    .toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 21px;
+      border-bottom:1px solid var(--line);background:#101826}
+    #scene-name{font-size:17px;overflow-wrap:anywhere} #reset{font-size:13px;white-space:nowrap}
+    #reset:disabled{opacity:.52;cursor:default}
+    .view-buttons{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;flex-shrink:0}
+    #rgb-toggle{font-size:13px} #rgb-toggle[aria-pressed=true]{background:#243650;border-color:#496991}
+    .visuals{display:grid;min-width:0;min-height:0;grid-template-columns:minmax(0,1fr)}
+    .visuals.rgb-open{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+    .viewport{position:relative;min-height:0;overflow:hidden;background:#0c1018}
+    canvas{display:block;width:100%;height:100%;position:absolute;inset:0;touch-action:none;cursor:grab}
+    canvas.dragging{cursor:grabbing} .viewport.drop-target{outline:2px solid var(--accent);outline-offset:-3px}
+    .rgb-view{display:grid;min-width:0;min-height:0;margin:0;grid-template-rows:auto minmax(0,1fr);
+      border-left:1px solid var(--line);background:#0c1018}
+    .rgb-view figcaption{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px;
+      border-bottom:1px solid var(--line);background:#101826;font-size:13px}
+    .rgb-surface{display:grid;position:relative;place-items:center;min-height:0;overflow:hidden}
+    .rgb-surface img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:contain}
+    #status{position:absolute;left:50%;top:46%;transform:translate(-50%,-50%);max-width:min(85%,420px);
+      padding:13px 17px;border-radius:var(--radius);border:1px solid var(--line);
+      background:#151e2dec;font-size:14px;line-height:1.55;text-align:center;pointer-events:none}
+    .footer{padding:9px 21px;border-top:1px solid var(--line);background:#101826}
+    #timeline{display:grid;gap:8px;margin-bottom:9px}
+    .timeline-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+    .timeline-controls button{min-height:32px;padding:5px 10px;font-size:13px}
+    #play{min-width:66px} #all-frames[aria-pressed=true]{background:#243650;border-color:#496991}
+    #timeline-position{margin-left:auto;font-variant-numeric:tabular-nums}
+    #frame-slider{margin:0;min-height:22px;cursor:pointer}
+    @media(max-width:660px){body{height:auto;min-height:100dvh}
+      main{grid-template-columns:1fr;grid-template-rows:minmax(420px,68dvh) auto}
+      aside{grid-row:2;border-right:0;border-top:1px solid var(--line)} header{padding-inline:16px}
+      .toolbar,.footer{padding-inline:14px}.stage{grid-row:1;grid-template-rows:auto minmax(0,1fr) auto}
+      main:has(.rgb-open){grid-template-rows:minmax(500px,71dvh) auto}
+      .visuals.rgb-open{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,3fr) minmax(0,2fr)}
+      .rgb-view{border-left:0;border-top:1px solid var(--line)}}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Point cloud viewer</h1>
+    <label class="open">Open PLY <input class="sr-only" type="file" id="file" accept=".ply"></label>
+  </header>
+  <main>
+    <aside>
+      <section id="scene-menu" hidden>
+        <h2>Scenes</h2>
+        <label class="control" for="depth-model">Depth model
+          <select id="depth-model"></select>
+        </label>
+        <label class="control" for="backend">Segmentation model
+          <select id="backend"></select>
+        </label>
+        <div id="scenes"></div>
+      </section>
+      <section aria-label="View controls">
+        <h2>View</h2>
+        <label class="control" for="size">
+          <span class="row"><span>Point size</span><output class="value" id="size-value" for="size">2.6 px</output></span>
+          <input id="size" type="range" min="1" max="8" step="0.2" value="2.6">
+        </label>
+        <label class="control" for="detail">Detail
+          <select id="detail" disabled>
+            <option value="400000">Fast · up to 400,000</option>
+            <option value="1200000" selected>Balanced · up to 1.2 million</option>
+            <option value="0">Full cloud</option>
+          </select>
+        </label>
+        <label class="control" for="instance">Instance
+          <select id="instance" disabled><option value="-1">All instances</option></select>
+        </label>
+        <label class="control row"><span>Hide unlabeled points</span><input id="hide" type="checkbox" disabled></label>
+      </section>
+    </aside>
+    <div class="stage">
+      <div class="toolbar">
+        <div><h2 id="scene-name">No scene open</h2><p id="prompt" class="hint" hidden></p><p id="geometry-note" class="hint" hidden></p><p id="count" aria-live="polite"></p></div>
+        <div class="view-buttons">
+          <button type="button" id="rgb-toggle" aria-controls="rgb-panel" aria-pressed="false" hidden>RGB</button>
+          <button type="button" id="reset" disabled>Reset view</button>
+        </div>
+      </div>
+      <div class="visuals" id="visuals">
+        <div class="viewport" id="viewport">
+          <canvas id="canvas" tabindex="0" aria-label="3D point cloud. Drag or use arrow keys to rotate. Use plus and minus to zoom."></canvas>
+          <p id="status" role="status">Choose a scene or drop a PLY file here.</p>
+        </div>
+        <figure class="rgb-view" id="rgb-panel" hidden>
+          <figcaption><strong>RGB</strong><span class="hint" id="rgb-position"></span></figcaption>
+          <div class="rgb-surface" id="rgb-surface"><p class="hint" id="rgb-status">Loading frame…</p></div>
+        </figure>
+      </div>
+      <div class="footer">
+        <div id="timeline" role="group" aria-label="Video timeline" hidden>
+          <div class="timeline-controls">
+            <button type="button" id="play">Play</button>
+            <button type="button" id="all-frames" aria-pressed="true">All frames</button>
+            <span id="timeline-position" class="hint"></span>
+          </div>
+          <input type="range" id="frame-slider" min="0" max="0" value="0" aria-label="Video frame">
+        </div>
+        <p class="hint">Drag to orbit · Right-drag or Shift-drag to pan · Scroll to zoom</p>
+      </div>
+    </div>
+  </main>
+
+  <script id="ply-worker" type="text/plain">
+    const types = {
+      char:["getInt8",1], int8:["getInt8",1], uchar:["getUint8",1], uint8:["getUint8",1],
+      short:["getInt16",2], int16:["getInt16",2], ushort:["getUint16",2], uint16:["getUint16",2],
+      int:["getInt32",4], int32:["getInt32",4], uint:["getUint32",4], uint32:["getUint32",4],
+      float:["getFloat32",4], float32:["getFloat32",4], double:["getFloat64",8], float64:["getFloat64",8],
+    };
+    let ply, sourceFrameOffsets;
+
+    function parse(buffer) {
+      const decoder = new TextDecoder("ascii");
+      const beginning = decoder.decode(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 65536)));
+      const end = /^end_header\r?\n/m.exec(beginning);
+      if (!/^ply\r?\n/.test(beginning) || !end) throw Error("This file does not have a valid PLY header.");
+      const start = end.index + end[0].length;
+      const fields = new Map();
+      let format, element, vertices = 0, stride = 0, earlierData = false;
+      for (const line of beginning.slice(0, end.index).split(/\r?\n/)) {
+        const [tag, a, b, c] = line.trim().split(/\s+/);
+        if (tag === "format") format = a;
+        if (tag === "element") {
+          element = a;
+          if (a === "vertex") {
+            if (earlierData) throw Error("The vertex block must be the first nonempty element in the PLY.");
+            vertices = Number(b);
+          }
+          if (vertices === 0 && a !== "vertex" && Number(b) > 0) earlierData = true;
+        }
+        if (tag === "property" && element === "vertex") {
+          if (a === "list" || !types[a]) throw Error("The PLY has an unsupported vertex property.");
+          const [read, bytes] = types[a];
+          fields.set(b, {read, offset: stride, column: fields.size, floating: bytes >= 4 && a.startsWith("float") || a.startsWith("double")});
+          stride += bytes;
+        }
+      }
+      if (!Number.isSafeInteger(vertices) || vertices < 1 || !["x","y","z"].every(name => fields.has(name))) {
+        throw Error("The PLY must contain vertices with x, y, and z coordinates.");
+      }
+      const info = {vertices, fields};
+      if (format === "ascii") {
+        info.text = decoder.decode(new Uint8Array(buffer, start));
+      } else if (format === "binary_little_endian" || format === "binary_big_endian") {
+        if (vertices > Math.floor((buffer.byteLength - start) / stride)) throw Error("The PLY vertex data is truncated.");
+        info.view = new DataView(buffer, start);
+        info.stride = stride;
+        info.little = format === "binary_little_endian";
+      } else {
+        throw Error("Only ASCII and binary PLY formats are supported.");
+      }
+      return info;
+    }
+
+    function sample(info, maximum, frameOffsets) {
+      const {vertices, fields, view, stride, little, text} = info;
+      const size = maximum ? Math.min(vertices, maximum) : vertices;
+      const xyz = new Float32Array(size * 3);
+      const rgb = new Uint8Array(size * 3);
+      const ids = new Uint32Array(size);
+      const counts = new Map();
+      const coordFields = [fields.get("x"), fields.get("y"), fields.get("z")];
+      const colorFields = [fields.get("red"), fields.get("green"), fields.get("blue")];
+      const label = fields.get("instance_id");
+      let kept = 0, nextLine = 0, row = 0;
+      const frames = frameOffsets?.at(-1) === vertices
+        ? frameOffsets.slice(1).map((end, i) => ({kept: 0, vertices: end - frameOffsets[i], counts: new Map()})) : [];
+      let frameIndex = 0;
+      for (let i = 0; i < size; i++) {
+        // One deterministic sample per interval avoids regular scanline aliasing.
+        const fraction = (Math.imul(i + 1, 2654435761) >>> 0) / 4294967296;
+        const index = Math.floor((i + fraction) * vertices / size);
+        let columns;
+        if (!view) {
+          while (row < index && nextLine < text.length) {
+            const end = text.indexOf("\n", nextLine);
+            nextLine = end < 0 ? text.length : end + 1;
+            row++;
+          }
+          if (nextLine >= text.length) throw Error("The PLY vertex data is truncated.");
+          const end = text.indexOf("\n", nextLine);
+          columns = text.slice(nextLine, end < 0 ? text.length : end).trim().split(/\s+/);
+        }
+        const dataOffset = index * stride;
+        const read = view ? field => view[field.read](dataOffset + field.offset, little)
+                          : field => Number(columns[field.column]);
+        const x = read(coordFields[0]), y = read(coordFields[1]), z = read(coordFields[2]);
+        if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))) continue;
+        const offset = kept * 3;
+        xyz[offset] = x; xyz[offset + 1] = y; xyz[offset + 2] = z;
+        for (let c = 0; c < 3; c++) {
+          const field = colorFields[c];
+          const value = field ? read(field) * (field.floating ? 255 : 1) : [163, 184, 212][c];
+          rgb[offset + c] = Math.max(0, Math.min(255, value));
+        }
+        const id = label ? Math.max(0, read(label)) >>> 0 : 0;
+        ids[kept++] = id;
+        counts.set(id, (counts.get(id) || 0) + 1);
+        if (frames.length) {
+          while (index >= frameOffsets[frameIndex + 1]) frameIndex++;
+          const current = frames[frameIndex];
+          current.kept++;
+          current.counts.set(id, (current.counts.get(id) || 0) + 1);
+        }
+      }
+      if (!kept) throw Error("The PLY contains no finite vertices.");
+      let first = 0;
+      for (const current of frames) {
+        current.first = first;
+        first += current.kept;
+      }
+      return {xyz, rgb, ids, counts: [...counts], kept, vertices, frames, labeled: Boolean(label)};
+    }
+
+    self.onmessage = async ({data}) => {
+      try {
+        if (data.file || data.url) {
+          let buffer;
+          if (data.file) {
+            buffer = await data.file.arrayBuffer();
+          } else {
+            const response = await fetch(data.url);
+            if (!response.ok) throw Error(`The scene could not be loaded (HTTP ${response.status}).`);
+            buffer = await response.arrayBuffer();
+          }
+          self.postMessage({job: data.job, status: "Reading vertices…"});
+          ply = parse(buffer);
+          sourceFrameOffsets = data.frameOffsets;
+        }
+        const result = sample(ply, data.maximum, sourceFrameOffsets);
+        self.postMessage({job: data.job, ...result}, [result.xyz.buffer, result.rgb.buffer, result.ids.buffer]);
+      } catch (error) {
+        self.postMessage({job: data.job, error: error.message});
+      }
+    };
+  </script>
+
+  <script>
+    "use strict";
+    const $ = id => document.getElementById(id);
+    const canvas = $("canvas"), viewport = $("viewport"), statusMessage = $("status");
+    const reset = $("reset"), hide = $("hide"), filter = $("instance"), detail = $("detail"), size = $("size");
+    const depthModel = $("depth-model"), backend = $("backend"), sceneList = $("scenes");
+    const timeline = $("timeline"), frameSlider = $("frame-slider"), timelinePosition = $("timeline-position");
+    const play = $("play"), allFrames = $("all-frames"), pointCount = $("count");
+    const visuals = $("visuals"), rgbToggle = $("rgb-toggle"), rgbPanel = $("rgb-panel");
+    const rgbPosition = $("rgb-position"), rgbSurface = $("rgb-surface"), rgbStatus = $("rgb-status");
+    const defaultDepthModel = "depth-pro-2";
+    const defaultSegmentationModel = "sam3";
+    const depthModelLabels = {"depth-pro-2": "Depth Pro 2", "moge-3": "MoGe-3"};
+    const backendLabels = {"sam2-yolo26": "SAM2 + YOLO26", sam3: "SAM 3.1"};
+    const num = new Intl.NumberFormat();
+    let renderer, worker, source, data, counts, instanceBounds, home, camera, pendingCamera, drag, job = 0, frame = 0;
+    let selectedFrame = null, playback = 0;
+    let rgbEnabled = true, rgbWanted = -1;
+    const rgbImages = new Map();
+
+    const add = (a, b) => a.map((x, i) => x + b[i]);
+    const scale = (a, s) => a.map(x => x * s);
+    const sub = (a, b) => add(a, scale(b, -1));
+    const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0);
+    const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+    const unit = a => scale(a, 1 / Math.max(1e-12, Math.hypot(...a)));
+    const clamp = (x, low, high) => Math.min(high, Math.max(low, x));
+
+    function graphics() {
+      const gl = canvas.getContext("webgl2", {alpha: false, antialias: false});
+      if (!gl) throw Error("This browser could not start WebGL 2. Check that graphics acceleration is enabled.");
+      function compile(type, text) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, text);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
+        return shader;
+      }
+      const vs = compile(gl.VERTEX_SHADER, `#version 300 es
+        layout(location=0) in vec3 point;
+        layout(location=1) in vec3 color;
+        layout(location=2) in uint instance;
+        uniform vec3 eye, right, up, forward;
+        uniform float aspect, nearPlane, farPlane, pointSize;
+        uniform int selected, hideUnlabeled;
+        out vec3 tint;
+        void main() {
+          if ((selected >= 0 && instance != uint(selected)) || (hideUnlabeled != 0 && instance == 0u)) {
+            gl_Position = vec4(2.,2.,2.,1.); gl_PointSize = 1.; return;
+          }
+          vec3 local = point - eye;
+          float z = dot(local, forward);
+          float fovScale = 1.92;
+          gl_Position = vec4(dot(local, right) * fovScale / aspect, dot(local, up) * fovScale,
+            ((farPlane + nearPlane) * z - 2. * farPlane * nearPlane) / (farPlane - nearPlane), z);
+          gl_PointSize = pointSize;
+          tint = color;
+        }`);
+      const fs = compile(gl.FRAGMENT_SHADER, `#version 300 es
+        precision highp float;
+        in vec3 tint;
+        out vec4 rgba;
+        void main() {
+          vec2 offset = gl_PointCoord - vec2(.5);
+          if (dot(offset, offset) > .25) discard;
+          rgba = vec4(tint, 1.);
+        }`);
+      const program = gl.createProgram();
+      gl.attachShader(program, vs); gl.attachShader(program, fs); gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+      const uniforms = Object.fromEntries([
+        "eye", "right", "up", "forward", "aspect", "nearPlane", "farPlane", "pointSize", "selected", "hideUnlabeled",
+      ].map(name => [name, gl.getUniformLocation(program, name)]));
+      const vao = gl.createVertexArray();
+      const buffers = [gl.createBuffer(), gl.createBuffer(), gl.createBuffer()];
+      gl.useProgram(program);
+      gl.enable(gl.DEPTH_TEST);
+      gl.clearColor(.047, .064, .10, 1);
+      return {gl, uniforms, vao, buffers};
+    }
+
+    function upload(points) {
+      const {gl, vao, buffers} = renderer;
+      gl.bindVertexArray(vao);
+      [points.xyz.subarray(0, points.kept * 3), points.rgb.subarray(0, points.kept * 3),
+       points.ids.subarray(0, points.kept)].forEach((array, index) => {
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffers[index]);
+        gl.bufferData(gl.ARRAY_BUFFER, array, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(index);
+        if (index === 2) gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, 0, 0);
+        else gl.vertexAttribPointer(index, 3, index ? gl.UNSIGNED_BYTE : gl.FLOAT, index === 1, 0, 0);
+      });
+      if (gl.getError() !== gl.NO_ERROR) throw Error("The browser could not allocate this detail level. Try a smaller cloud.");
+    }
+
+    function quantile(values, q) { return values[Math.floor((values.length - 1) * q)]; }
+
+    function bounds(axes) {
+      const limits = axes.map(axis => {
+        axis.sort((a, b) => a - b);
+        return [quantile(axis, .04), quantile(axis, .96)];
+      });
+      const center = limits.map(([a, b]) => (a + b) / 2);
+      const radius = Math.max(.01, Math.hypot(...limits.map(([a, b]) => b - a)) / 2);
+      return {center, radius};
+    }
+
+    function fit(points, hint) {
+      const axes = [[], [], []], sampleStep = Math.max(1, Math.floor(points.kept / 12000));
+      for (let i = 0; i < points.kept; i += sampleStep) {
+        for (let j = 0; j < 3; j++) axes[j].push(points.xyz[i * 3 + j]);
+      }
+      const {center, radius} = bounds(axes);
+      if (hint) {
+        const eye = hint.slice(0, 3).map(row => row[3]);
+        const forward = unit(hint.slice(0, 3).map(row => row[2]));
+        const up = unit(hint.slice(0, 3).map(row => -row[1]));
+        const right = unit(cross(forward, up));
+        const depths = [];
+        for (let i = 0; i < points.kept; i += sampleStep) {
+          const delta = sub(Array.from(points.xyz.subarray(i*3, i*3+3)), eye);
+          const z = dot(delta, forward);
+          if (z > .05 && Math.abs(dot(delta, right)) < z && Math.abs(dot(delta, up)) < z * .65) depths.push(z);
+        }
+        depths.sort((a, b) => a - b);
+        const distance = Math.max(.05, depths.length ? quantile(depths, .47) : radius);
+        return {pivot: add(eye, scale(forward, distance)), distance, forward, up, radius, yaw: 0, pitch: 0};
+      }
+      return {pivot: center, distance: radius * 2.6, forward: [0,0,1], up: [0,-1,0], radius, yaw: .34, pitch: .18};
+    }
+
+    function fitInstances(points) {
+      const samples = new Map();
+      for (const [id, count] of points.counts) {
+        if (id) samples.set(id, {stride: Math.ceil(count / 1200), seen: 0, axes: [[], [], []]});
+      }
+      for (let i = 0; i < points.kept; i++) {
+        if (!points.ids[i]) continue;
+        const bucket = samples.get(points.ids[i]);
+        if (bucket.seen++ % bucket.stride !== 0) continue;
+        for (let j = 0; j < 3; j++) bucket.axes[j].push(points.xyz[i * 3 + j]);
+      }
+      return new Map([...samples].map(([id, sample]) => [id, bounds(sample.axes)]));
+    }
+
+    function orientation() {
+      const {pivot, forward, up, yaw, pitch, distance} = camera;
+      const right = unit(cross(forward, up));
+      const back = add(add(scale(forward, -Math.cos(pitch) * Math.cos(yaw)),
+                           scale(right, Math.cos(pitch) * Math.sin(yaw))), scale(up, Math.sin(pitch)));
+      const direction = scale(back, -1);
+      const side = unit(cross(direction, up));
+      return {eye: add(pivot, scale(back, distance)), forward: direction, right: side, up: cross(side, direction)};
+    }
+
+    function draw() {
+      frame = 0;
+      if (!renderer || !camera || !data) return;
+      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
+      const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
+      if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+      const {gl, uniforms: u, vao} = renderer;
+      gl.viewport(0, 0, width, height);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.bindVertexArray(vao);
+      for (const [key, value] of Object.entries(orientation())) gl.uniform3fv(u[key], value);
+      gl.uniform1f(u.aspect, width / height);
+      gl.uniform1f(u.nearPlane, Math.max(.001, Math.min(camera.distance * .004, camera.radius * .01)));
+      gl.uniform1f(u.farPlane, Math.max(20, camera.distance + camera.radius * 16));
+      gl.uniform1f(u.pointSize, Number(size.value) * ratio);
+      gl.uniform1i(u.selected, Number(filter.value));
+      gl.uniform1i(u.hideUnlabeled, Number(hide.checked));
+      const visible = data.frames[selectedFrame] ?? data;
+      gl.drawArrays(gl.POINTS, visible.first ?? 0, visible.kept);
+    }
+
+    function redraw() { if (!frame) frame = requestAnimationFrame(draw); }
+    function resetView() {
+      if (!home) return;
+      camera = {...home, pivot: [...home.pivot]};
+      const focus = instanceBounds?.get(Number(filter.value));
+      if (focus) {
+        camera.pivot = focus.center;
+        camera.radius = focus.radius;
+        camera.distance = focus.radius * 2.6;
+        camera.yaw = .28;
+        camera.pitch = .16;
+      }
+      redraw();
+    }
+    function notify(text) { statusMessage.textContent = text; statusMessage.hidden = !text; }
+
+    function showCount() {
+      if (!data) return;
+      const visible = data.frames[selectedFrame] ?? data;
+      const labels = visible.counts ?? counts;
+      const selected = Number(filter.value);
+      const shown = selected >= 0 ? labels.get(selected) || 0 : visible.kept - (hide.checked ? labels.get(0) || 0 : 0);
+      const scope = selectedFrame === null ? "total points" : "points in frame";
+      pointCount.textContent = `${num.format(shown)} shown · ${num.format(visible.vertices)} ${scope}`;
+    }
+
+    function clipTime(index) {
+      const fps = source.timeline?.fps;
+      if (!fps) return "";
+      const centiseconds = Math.round(index * 100 / fps);
+      const minutes = Math.floor(centiseconds / 6000);
+      const seconds = (centiseconds % 6000 / 100).toFixed(2).padStart(5, "0");
+      return ` · ${minutes}:${seconds}`;
+    }
+
+    function renderRgb(index, image) {
+      if (rgbPanel.hidden || index !== rgbWanted || rgbImages.get(index) !== image) return;
+      if (!image.complete || !image.naturalWidth) {
+        rgbSurface.querySelector("img")?.remove();
+        rgbStatus.textContent = image.complete ? "RGB frame unavailable" : "Loading frame…";
+        rgbStatus.hidden = false;
+      } else {
+        if (image.parentNode !== rgbSurface) {
+          rgbSurface.querySelector("img")?.remove();
+          rgbSurface.append(image);
+        }
+        rgbStatus.hidden = true;
+      }
+    }
+
+    function loadRgb(index) {
+      if (rgbImages.has(index)) return rgbImages.get(index);
+      const query = new URLSearchParams({sequence: source.rgb_sequence, frame: index});
+      const image = new Image();
+      image.alt = `RGB frame ${index + 1} of ${source.name}`;
+      image.decoding = "async";
+      image.addEventListener("load", () => renderRgb(index, image));
+      image.addEventListener("error", () => renderRgb(index, image));
+      image.src = `/api/rgb?${query}`;
+      rgbImages.set(index, image);
+      if (rgbImages.size > 12) rgbImages.delete(rgbImages.keys().next().value);
+      return image;
+    }
+
+    function showRgb(index) {
+      if (rgbPanel.hidden) return;
+      const length = source.timeline.offsets.length - 1;
+      rgbWanted = Math.min(index, length - 1);
+      rgbPosition.textContent = `Frame ${rgbWanted + 1}${clipTime(rgbWanted)}`;
+      renderRgb(rgbWanted, loadRgb(rgbWanted));
+      const lookAhead = playback ? 5 : 1;
+      for (let i = rgbWanted + 1; i < Math.min(length, rgbWanted + 1 + lookAhead); i++) loadRgb(i);
+    }
+
+    function updateRgbPanel() {
+      rgbToggle.hidden = !source?.rgb_sequence;
+      rgbPanel.hidden = rgbToggle.hidden || !rgbEnabled;
+      rgbToggle.setAttribute("aria-pressed", String(!rgbPanel.hidden));
+      visuals.classList.toggle("rgb-open", !rgbPanel.hidden);
+      showRgb(Number(frameSlider.value));
+    }
+
+    function showFrame(index) {
+      selectedFrame = index;
+      if (!timeline.hidden) {
+        if (index !== null) frameSlider.value = index;
+        const scrubPosition = Number(frameSlider.value);
+        const length = data.frames.length;
+        const frameText = `Frame ${scrubPosition + 1} of ${length}${clipTime(scrubPosition)}`;
+        frameSlider.setAttribute("aria-valuetext", frameText);
+        timelinePosition.textContent = index === null ? `${length} frames${clipTime(length)}` : frameText;
+        allFrames.setAttribute("aria-pressed", String(index === null));
+        showRgb(scrubPosition);
+      }
+      showCount();
+      redraw();
+    }
+
+    function stopPlayback() {
+      if (playback) cancelAnimationFrame(playback);
+      playback = 0;
+      play.textContent = "Play";
+      pointCount.setAttribute("aria-live", "polite");
+    }
+
+    function togglePlayback() {
+      if (playback) { stopPlayback(); return; }
+      const fps = source.timeline?.fps;
+      if (!fps || timeline.hidden) return;
+      const last = data.frames.length - 1;
+      const start = selectedFrame === null || selectedFrame === last ? 0 : selectedFrame;
+      const began = performance.now();
+      pointCount.setAttribute("aria-live", "off");
+      play.textContent = "Pause";
+      showFrame(start);
+      function tick(now) {
+        const next = Math.min(last, start + Math.floor(Math.max(0, now - began) * fps / 1000));
+        if (next !== selectedFrame) showFrame(next);
+        if (next === last) stopPlayback();
+        else playback = requestAnimationFrame(tick);
+      }
+      playback = requestAnimationFrame(tick);
+      showRgb(start);
+    }
+
+    function showInstances(keepSelection) {
+      const previous = keepSelection ? filter.value : "-1";
+      const names = new Map((source.objects || []).map(object => [object.instance_id, object.class_name]));
+      filter.replaceChildren(new Option("All instances", "-1"));
+      for (const id of [...counts.keys()].filter(id => id > 0).sort((a,b) => a-b)) {
+        filter.add(new Option(names.get(id) ? `${names.get(id)} #${id}` : `Instance #${id}`, id));
+      }
+      if ([...filter.options].some(option => option.value === previous)) filter.value = previous;
+      filter.disabled = filter.options.length < 2;
+      hide.disabled = !data.labeled;
+      if (hide.disabled) hide.checked = false;
+    }
+
+    function handleWorker({data: result}) {
+      if (result.job !== job) return;
+      if (result.status) { notify(result.status); return; }
+      if (result.error) { notify(result.error); detail.disabled = !data; return; }
+      try {
+        const keepCamera = Boolean(camera);
+        upload(result);
+        data = {kept: result.kept, vertices: result.vertices, labeled: result.labeled, frames: result.frames};
+        counts = new Map(result.counts);
+        instanceBounds = fitInstances(result);
+        const previousSelection = filter.value;
+        showInstances(keepCamera);
+        if (!keepCamera) {
+          home = fit(result, source.camera);
+          if (pendingCamera) camera = pendingCamera;
+          else resetView();
+          pendingCamera = null;
+        } else if (filter.value !== previousSelection) resetView();
+        const length = data.frames.length;
+        timeline.hidden = length < 2;
+        play.hidden = !source.timeline?.fps;
+        frameSlider.max = Math.max(0, length - 1);
+        showFrame(timeline.hidden || selectedFrame === null ? null : Math.min(selectedFrame, length - 1));
+        detail.disabled = reset.disabled = false;
+        notify("");
+        redraw();
+      } catch (error) {
+        notify(error.message);
+        detail.disabled = !data;
+      }
+    }
+
+    function openSource(meta) {
+      if (!renderer) return;
+      const switchingModel = meta.id && meta.id === source?.id
+        && (meta.backend !== source.backend || meta.depth_model !== source.depth_model);
+      pendingCamera = switchingModel ? camera || pendingCamera : null;
+      stopPlayback();
+      timeline.hidden = true;
+      if (!switchingModel) { selectedFrame = null; frameSlider.value = 0; }
+      worker?.terminate();
+      const url = URL.createObjectURL(new Blob([$("ply-worker").textContent], {type: "text/javascript"}));
+      worker = new Worker(url);
+      URL.revokeObjectURL(url);
+      worker.onmessage = handleWorker;
+      worker.onerror = () => notify("The browser could not read this point cloud.");
+      if (meta.rgb_sequence !== source?.rgb_sequence) {
+        rgbImages.clear();
+        rgbWanted = -1;
+        rgbSurface.querySelector("img")?.remove();
+      }
+      source = meta;
+      updateRgbPanel();
+      home = camera = data = null;
+      if (!switchingModel) hide.checked = false;
+      hide.disabled = filter.disabled = detail.disabled = reset.disabled = true;
+      filter.replaceChildren(new Option("All instances", "-1"));
+      $("scene-name").textContent = meta.dataset ? `${meta.dataset} · ${meta.name}` : meta.name;
+      const prompt = $("prompt");
+      prompt.textContent = meta.prompt ? `SAM 3.1 prompt · ${meta.prompt}` : "";
+      prompt.hidden = !meta.prompt;
+      const geometryNote = $("geometry-note");
+      geometryNote.textContent = meta.geometry_note || "";
+      geometryNote.hidden = !meta.geometry_note;
+      pointCount.textContent = "";
+      renderer.gl.clear(renderer.gl.COLOR_BUFFER_BIT | renderer.gl.DEPTH_BUFFER_BIT);
+      for (const button of sceneList.querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(button.dataset.scene === meta.id));
+      }
+      if (meta.id) {
+        const page = new URL(location.href);
+        page.searchParams.set("depth_model", meta.depth_model);
+        page.searchParams.set("backend", meta.backend);
+        page.searchParams.set("scene", meta.id);
+        history.replaceState(null, "", page);
+      }
+      notify("Loading point cloud…");
+      worker.postMessage({
+        job: ++job, maximum: Number(detail.value), url: meta.url, file: meta.file, frameOffsets: meta.timeline?.offsets,
+      });
+    }
+
+    function selectFile(file) {
+      if (file && /\.ply$/i.test(file.name)) openSource({name: file.name, file});
+      else if (file) notify("Choose a .ply point cloud file.");
+    }
+
+    function showScenes(scenes, preferred = {}) {
+      const available = scenes.filter(item => item.depth_model === depthModel.value && item.backend === backend.value);
+      sceneList.replaceChildren();
+      const groups = new Map();
+      for (const item of available) {
+        if (!groups.has(item.dataset)) groups.set(item.dataset, []);
+        groups.get(item.dataset).push(item);
+      }
+      for (const [dataset, items] of groups) {
+        const label = document.createElement("p");
+        label.className = "dataset";
+        label.textContent = dataset;
+        sceneList.append(label);
+        for (const item of items) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "scene";
+          button.textContent = item.name;
+          button.dataset.scene = item.id;
+          button.setAttribute("aria-pressed", "false");
+          button.addEventListener("click", () => openSource(item));
+          sceneList.append(button);
+        }
+      }
+      return available.find(item => item.id === preferred.id)
+        || available.find(item => item.dataset === preferred.dataset) || available[0];
+    }
+
+    function modelOptions(select, labels, available, preferred) {
+      const options = Object.entries(labels)
+        .filter(([id]) => available.has(id)).map(([id, label]) => new Option(label, id));
+      select.replaceChildren(...options);
+      if (available.has(preferred)) select.value = preferred;
+      select.disabled = options.length < 2;
+    }
+
+    function showDepthModel(scenes, preferred = {}) {
+      const available = scenes.filter(item => item.depth_model === depthModel.value);
+      const availableBackends = new Set(available.map(item => item.backend));
+      const preferredBackend = availableBackends.has(preferred.backend) ? preferred.backend : defaultSegmentationModel;
+      const sameScene = available.filter(item => item.id === preferred.id);
+      const matchingBackend = sameScene.some(item => item.backend === preferredBackend)
+        ? preferredBackend : sameScene[0]?.backend ?? preferredBackend;
+      modelOptions(backend, backendLabels, availableBackends, matchingBackend);
+      return showScenes(available, preferred);
+    }
+
+    async function listScenes() {
+      // Files opened directly work with local PLYs. The loopback server adds saved scenes.
+      if (!["http:", "https:"].includes(location.protocol)) return;
+      try {
+        const response = await fetch("/api/scenes");
+        if (!response.ok) return;
+        const scenes = await response.json();
+        if (!scenes.length) return;
+        for (const item of scenes) {
+          item.depth_model ??= defaultDepthModel;
+          item.backend ??= item.objects?.some(object => object.source === "sam3") ? "sam3" : "sam2-yolo26";
+          const query = new URLSearchParams({depth_model: item.depth_model, backend: item.backend, scene: item.id});
+          item.url = new URL(`/api/cloud?${query}`, location.href).href;
+        }
+        const preset = new URLSearchParams(location.search);
+        const availableDepthModels = new Set(scenes.map(item => item.depth_model));
+        const requestedDepth = preset.get("depth_model");
+        const preferredDepth = availableDepthModels.has(requestedDepth) ? requestedDepth : defaultDepthModel;
+        modelOptions(depthModel, depthModelLabels, availableDepthModels, preferredDepth);
+        depthModel.addEventListener("change", () => openSource(showDepthModel(scenes, source)));
+        backend.addEventListener("change", () => openSource(showScenes(scenes, source)));
+        $("scene-menu").hidden = false;
+        const selected = showDepthModel(scenes, {id: preset.get("scene"), backend: preset.get("backend")});
+        if (!source) openSource(selected);
+      } catch (error) {
+        console.info("Saved scenes are unavailable. Local PLY selection remains available.", error);
+      }
+    }
+
+    $("file").addEventListener("change", event => {
+      selectFile(event.target.files[0]);
+      event.target.value = "";
+    });
+    document.addEventListener("dragover", event => {
+      if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); viewport.classList.add("drop-target"); }
+    });
+    document.addEventListener("dragleave", event => { if (!event.relatedTarget) viewport.classList.remove("drop-target"); });
+    document.addEventListener("drop", event => {
+      event.preventDefault(); viewport.classList.remove("drop-target"); selectFile(event.dataTransfer.files[0]);
+    });
+    detail.addEventListener("change", () => {
+      if (worker) {
+        stopPlayback();
+        detail.disabled = true;
+        notify("Updating point detail…");
+        worker.postMessage({job: ++job, maximum: Number(detail.value)});
+      }
+    });
+    frameSlider.addEventListener("pointerdown", () => {
+      stopPlayback();
+      if (selectedFrame === null) showFrame(Number(frameSlider.value));
+    });
+    frameSlider.addEventListener("input", () => { stopPlayback(); showFrame(Number(frameSlider.value)); });
+    allFrames.addEventListener("click", () => {
+      stopPlayback();
+      showFrame(selectedFrame === null ? Number(frameSlider.value) : null);
+    });
+    play.addEventListener("click", togglePlayback);
+    rgbToggle.addEventListener("click", () => { rgbEnabled = !rgbEnabled; updateRgbPanel(); });
+    size.addEventListener("input", () => { $("size-value").value = `${Number(size.value).toFixed(1)} px`; redraw(); });
+    filter.addEventListener("change", () => { resetView(); showCount(); });
+    hide.addEventListener("change", () => { showCount(); redraw(); });
+    reset.addEventListener("click", resetView);
+    new ResizeObserver(redraw).observe(canvas);
+
+    function zoom(delta) {
+      camera.distance = clamp(camera.distance * Math.exp(delta), camera.radius * .001, camera.radius * 80);
+      redraw();
+    }
+    function orbit(dx, dy) {
+      camera.yaw -= dx * .006;
+      camera.pitch = clamp(camera.pitch + dy * .006, -1.52, 1.52);
+      redraw();
+    }
+    canvas.addEventListener("pointerdown", event => {
+      if (!camera || ![0, 1, 2].includes(event.button)) return;
+      canvas.focus({preventScroll: true});
+      canvas.setPointerCapture(event.pointerId);
+      drag = {x: event.clientX, y: event.clientY, pan: event.button !== 0 || event.shiftKey};
+      canvas.classList.add("dragging");
+    });
+    canvas.addEventListener("pointermove", event => {
+      if (!drag || !camera) return;
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      drag.x = event.clientX; drag.y = event.clientY;
+      if (drag.pan) {
+        const {right, up} = orientation();
+        const factor = camera.distance / Math.max(1, canvas.clientHeight);
+        camera.pivot = add(camera.pivot, add(scale(right, -dx * factor), scale(up, dy * factor)));
+        redraw();
+      } else orbit(dx, dy);
+    });
+    canvas.addEventListener("lostpointercapture", () => { drag = null; canvas.classList.remove("dragging"); });
+    canvas.addEventListener("contextmenu", event => event.preventDefault());
+    canvas.addEventListener("wheel", event => {
+      if (!camera) return;
+      event.preventDefault(); zoom(clamp(event.deltaY * (event.deltaMode ? .035 : .0015), -.6, .6));
+    }, {passive: false});
+    canvas.addEventListener("keydown", event => {
+      if (!camera) return;
+      const movement = {ArrowLeft:[-16,0], ArrowRight:[16,0], ArrowUp:[0,-16], ArrowDown:[0,16]}[event.key];
+      if (movement) orbit(...movement);
+      else if (event.key === "+" || event.key === "=") zoom(-.12);
+      else if (event.key === "-") zoom(.12);
+      else if (event.key === "Home") resetView();
+      else return;
+      event.preventDefault();
+    });
+
+    try {
+      renderer = graphics();
+      listScenes();
+    } catch (error) {
+      notify(error.message);
+    }
+  </script>
+</body>
+</html>
