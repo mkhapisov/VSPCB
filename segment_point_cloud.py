@@ -233,6 +233,7 @@ class Sam3VideoSegmenter(InstanceRegistry):
         if self.device.type != "cuda" or not torch.cuda.is_available():
             raise ValueError("The bundled SAM 3.1 video predictor requires a CUDA device.")
         self.prompt = args.prompt
+        self.prompts = getattr(args, "sam3_prompts", None) or (args.prompt,)
         self.track_ids: dict[int, int] = {}
         with torch.cuda.device(self.device):
             self.predictor = build_sam3_predictor(
@@ -265,45 +266,125 @@ class Sam3VideoSegmenter(InstanceRegistry):
             labels[mask] = self.track_ids[model_id]
         return labels
 
+    def predict_clip(self, directory: Path) -> Iterator[dict]:
+        predict = self.predictor.handle_request
+        self.track_ids.clear()
+        with self.torch.cuda.device(self.device):
+            session = predict({
+                "type": "start_session",
+                "resource_path": str(directory),
+                "offload_video_to_cpu": True,
+            })["session_id"]
+            try:
+                predict({"type": "add_prompt", "session_id": session, "frame_index": 0, "text": self.prompt})
+                yield from self.predictor.handle_stream_request({
+                    "type": "propagate_in_video",
+                    "session_id": session,
+                    "propagation_direction": "forward",
+                    "start_frame_index": 0,
+                    "evict_cached_frame_outputs": True,
+                })
+            finally:
+                predict({"type": "close_session", "session_id": session})
+
+    def clip_masks(self, directory: Path, frame_count: int, shape: tuple[int, int]) -> Iterator[np.ndarray]:
+        for index, response in zip(range(frame_count), self.predict_clip(directory), strict=True):
+            if response["frame_index"] != index:
+                raise ValueError(f"SAM3 returned frame {response['frame_index']} at position {index}.")
+            yield self.labels(response["outputs"], shape)
+
+    def combine_prompts(self, directory: Path, frame_count: int, shape: tuple[int, int]) -> Iterator[np.ndarray]:
+        scratch = directory.parent
+        merged = [scratch / f"merged-{index:06d}.npy" for index in range(frame_count)]
+        pending = [scratch / f"pending-{index:06d}.npy" for index in range(frame_count)]
+        for prompt_index, self.prompt in enumerate(self.prompts):
+            print(f"SAM3 concept {prompt_index + 1}/{len(self.prompts)}: {self.prompt}", flush=True)
+            first_id = len(self.objects)
+            destination = merged if prompt_index == 0 else pending
+            for path, mask in zip(destination, self.clip_masks(directory, frame_count, shape), strict=True):
+                np.save(path, mask)
+            if prompt_index == 0 or first_id == len(self.objects):
+                continue
+            aliases = match_prompt_tracks(merged, pending, first_id, len(self.objects))
+            for new_id, old_id in aliases.items():
+                concepts = self.objects[old_id].setdefault("matched_prompts", [])
+                if self.prompt not in concepts:
+                    concepts.append(self.prompt)
+            lookup = np.arange(len(self.objects), dtype=np.int32)
+            for new_id, old_id in aliases.items():
+                lookup[new_id] = old_id
+            for before, after in zip(merged, pending, strict=True):
+                existing = np.load(before)
+                current = lookup[np.load(after)]
+                np.save(before, np.where(existing > 0, existing, current))
+
+        used = {0}
+        for path in merged:
+            used.update(map(int, np.unique(np.load(path))))
+        lookup = np.zeros(len(self.objects), dtype=np.int32)
+        objects = []
+        for old_id in sorted(used):
+            lookup[old_id] = len(objects)
+            objects.append({**self.objects[old_id], "instance_id": len(objects)})
+        self.objects = objects
+        for path in merged:
+            yield lookup[np.load(path)]
+
     def label_video(self, records: Iterator[RGBDFrame]) -> Iterator[LabeledFrame]:
-        with TemporaryDirectory(prefix="vspcb-sam3-") as directory:
+        with TemporaryDirectory(prefix="vspcb-sam3-") as temporary:
+            directory = Path(temporary) / "rgb"
+            directory.mkdir()
             frames = []
             for index, rgb, depth_path in records:
-                path = Path(directory) / f"{index:06d}.png"
+                path = directory / f"{index:06d}.png"
                 Image.fromarray(rgb).save(path, compress_level=1)
                 frames.append((path, depth_path))
+            if not frames:
+                raise ValueError("SAM3 requires at least one RGB frame.")
+            shape = rgb.shape[:2]
+            self.prompt = self.prompts[0]
+            masks = (
+                self.clip_masks(directory, len(frames), shape)
+                if len(self.prompts) == 1
+                else self.combine_prompts(directory, len(frames), shape)
+            )
+            for index, ((path, depth_path), mask) in enumerate(zip(frames, masks, strict=True)):
+                with Image.open(path) as image:
+                    rgb = np.array(image.convert("RGB"))
+                yield (index, rgb, depth_path), mask
 
-            predict = self.predictor.handle_request
-            with self.torch.cuda.device(self.device):
-                session = predict({
-                    "type": "start_session",
-                    "resource_path": directory,
-                    "offload_video_to_cpu": True,
-                })["session_id"]
-                try:
-                    predict({
-                        "type": "add_prompt",
-                        "session_id": session,
-                        "frame_index": 0,
-                        "text": self.prompt,
-                    })
-                    responses = self.predictor.handle_stream_request({
-                        "type": "propagate_in_video",
-                        "session_id": session,
-                        "propagation_direction": "forward",
-                        "start_frame_index": 0,
-                        "evict_cached_frame_outputs": True,
-                    })
-                    for index, ((path, depth_path), response) in enumerate(
-                        zip(frames, responses, strict=True)
-                    ):
-                        if response["frame_index"] != index:
-                            raise ValueError(f"SAM3 returned frame {response['frame_index']} at position {index}.")
-                        with Image.open(path) as image:
-                            rgb = np.array(image.convert("RGB"))
-                        yield (index, rgb, depth_path), self.labels(response["outputs"], rgb.shape[:2])
-                finally:
-                    predict({"type": "close_session", "session_id": session})
+
+def match_prompt_tracks(
+    merged: Sequence[Path], pending: Sequence[Path], first_id: int, stop_id: int
+) -> dict[int, int]:
+    """Match tracks from different concepts by their IoU when both are visible."""
+    new_count = stop_id - first_id
+    intersections = np.zeros((first_id, new_count), dtype=np.int64)
+    unions = np.zeros_like(intersections)
+    matching_frames = np.zeros_like(intersections)
+    for before, after in zip(merged, pending, strict=True):
+        existing = np.load(before).ravel()
+        current = np.load(after).ravel()
+        old_area = np.bincount(existing, minlength=first_id)[:, None]
+        new_area = np.bincount(current, minlength=stop_id)[first_id:][None, :]
+        overlap = (existing > 0) & (current > 0)
+        pairs = existing[overlap].astype(np.int64) * new_count + current[overlap] - first_id
+        intersection = np.bincount(pairs, minlength=intersections.size).reshape(intersections.shape)
+        union = old_area + new_area - intersection
+        intersections += intersection
+        unions += np.where((old_area > 0) & (new_area > 0), union, 0)
+        matching_frames += (intersection > 0) & (intersection >= 0.6 * union)
+
+    iou = intersections / np.maximum(unions, 1)
+    candidates = np.argwhere((iou >= 0.6) & (matching_frames >= min(2, len(merged))))
+    aliases = {}
+    claimed = set()
+    for old_id, new_index in sorted(candidates.tolist(), key=lambda pair: iou[tuple(pair)], reverse=True):
+        new_id = first_id + new_index
+        if new_id not in aliases and old_id not in claimed:
+            aliases[new_id] = old_id
+            claimed.add(old_id)
+    return aliases
 
 
 def paired_frames(

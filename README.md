@@ -175,6 +175,53 @@ Use the same RGB, depth, intrinsics, and poses. For SAM3, choose a text concept 
 
 A posed [segment_point_cloud.py](segment_point_cloud.py) run writes `scene.ply`, `objects.json`, `frame_offsets.json`, and `masks/*.npz`. Each mask stores a pixel grid under `instance_id`. Zero denotes background or an unlabeled pixel. Use `--colors rgb` to retain the original RGB as the PLY vertex colors while keeping its instance IDs.
 
+### Discover SAM3 prompts from RGB
+
+[sam3_auto_prompts.py](sam3_auto_prompts.py) samples RGB frames across a saved Depth Pro 2 clip and asks a local vision-language model to name visible objects. It ranks the concepts by how often they appear in the samples, tracks each selected concept with SAM3, and merges tracks that strongly overlap across frames. Where different objects overlap, the earlier concept keeps the shared pixels. The model can miss or misname objects, especially small ones and objects visible briefly. [Default SmolVLM model](https://huggingface.co/HuggingFaceTB/SmolVLM-256M-Instruct)
+
+To try it on the saved IRS kitchen clip, install the optional Transformers dependency into a separate directory and run the experiment from the repository root.
+
+```powershell
+$python = ".\.venv\Scripts\python.exe"
+$env:PYTHONUTF8 = '1'
+& $python -m pip install --target .\.venv\vlm-deps "transformers==5.24.1"
+$env:PYTHONPATH = (Resolve-Path .\.venv\vlm-deps).Path
+
+& $python -B .\sam3_auto_prompts.py .\outputs\expanded_scene_depthpro2\validation.json --scene 'IRS/ArchvizKitchen_T1' --output .\outputs\my_sam3_auto_trial
+```
+
+The script uses the local checkpoint under `checkpoints/smolvlm-256m` if present and downloads the default model on first use otherwise. Use `--model` to select a different checkpoint, `--samples` to inspect more RGB frames, and `--max-prompts` to adjust the number of SAM3 passes. Each run saves the per-frame model responses and selected concepts in `prompt_discovery.json` and appears in the viewer as a scene with the suffix **(automatic prompts)**. Restart the local server to load it.
+
+After the first run, pass `--reuse-prompts` to load a saved discovery report and skip the VLM entirely. This path uses the existing SAM3 environment and works without the optional Transformers dependency. Repeat `--exclude-concept` to omit specific names, use `--max-prompts` to cap the number of full-clip SAM3 passes, and adjust `--sam3-batch-size` for available VRAM. The following example keeps six concepts and skips the wall and printer proposals.
+
+```powershell
+& $python -B .\sam3_auto_prompts.py .\outputs\expanded_scene_depthpro2\validation.json --scene 'IRS/ArchvizKitchen_T1' --reuse-prompts .\outputs\my_sam3_auto_trial\prompt_discovery.json --exclude-concept wall --exclude-concept printer --max-prompts 6 --sam3-batch-size 2 --output .\outputs\my_sam3_filtered_trial
+```
+
+To display multiple SAM3 exports of the same source clip, give each run a distinct `scenes[0].scene` value in its `validation.json` and restart the viewer. The saved comparison below uses this approach.
+
+#### IRS kitchen comparison
+
+The original run sampled five RGB frames from the 80-frame `IRS/ArchvizKitchen_T1` clip with SmolVLM and sent eight concepts to SAM3. The cached run reused the prompt log and tracked `table`, `counter`, `chairs`, `window`, `books`, and `bowl`. Its 11 tracks matched the original run’s count for those categories. The original also had six wall tracks, and the printer proposal produced no track.
+
+Both PLYs contain the same 2,553,549 point coordinates in the same order. Across the 80 frames, 99.96% of pixels given a non-wall label in either run agreed on their category. The cached export took 3 min 11 s with SAM3 batch size 2 while the GPU was shared.
+
+| Saved scene | Local run directory |
+| --- | --- |
+| `ArchvizKitchen_T1 (automatic prompts)` | `outputs/irs_kitchen_sam3_auto/` |
+| `ArchvizKitchen_T1 (cached six prompts)` | `outputs/irs_kitchen_sam3_cached_six/` |
+
+These runs are local outputs and are ignored by Git. If they are present, start the viewer with `& $python -B .\view_point_clouds.py --port 8768`, or select either scene by name in your running viewer. The links below use port 8768. [Cached six prompts](http://127.0.0.1:8768/?depth_model=depth-pro-2&backend=sam3&scene=IRS%2FArchvizKitchen_T1%20%28cached%20six%20prompts%29) · [Original eight prompts](http://127.0.0.1:8768/?depth_model=depth-pro-2&backend=sam3&scene=IRS%2FArchvizKitchen_T1%20%28automatic%20prompts%29)
+
+In a separate benchmark on the RTX 5070 Ti, the SAM3 runs used batch size 4 and reused the saved Depth Pro 2 geometry. SAM3 times include writing the masks and PLY. VRAM figures are PyTorch peak reserved memory. SmolVLM released its allocations before SAM3 started, so the two stages use GPU memory sequentially.
+
+| Benchmark stage | Time | Peak VRAM |
+| --- | ---: | ---: |
+| SmolVLM prompt discovery on five RGB frames | 5.8 s | 0.95 GiB |
+| SAM3 with one concept | 32.4 s | 9.41 GiB |
+| SAM3 with eight concepts | 140.3 s | 9.60 GiB |
+| SAM3 with six cached concepts | 110.4 s | 9.29 GiB |
+
 ### Prepare a custom scene for both model switches
 
 To use the same batch pipeline as the supported datasets, make a prepared input folder with the following layout.
