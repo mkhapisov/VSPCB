@@ -98,7 +98,7 @@ def ddad_clip(root, limit, scene="000020"):
         rotation = Rotation.from_quat([world["rotation"][f"q{axis}"] for axis in "xyzw"]).as_matrix()
         poses.append(transform(rotation, [world["translation"][axis] for axis in "xyz"]))
     return {
-        "dataset": "DDAD", "scene": clip["scene"], "fps": 10, "prompt": "car",
+        "dataset": "DDAD", "scene": clip["scene"], "fps": 10,
         "images": [folder / "image.jpg" for folder in rows], "intrinsics": metadata[0]["intrinsics_px"],
         "poses": relative(poses), "pose_source": "DDAD camera datum world poses, relative to the first camera",
     }
@@ -157,7 +157,7 @@ def kitti_clip(root, limit, evidence, drive="2011_09_26_drive_0005_sync"):
     poses, intrinsics, sources = kitti_poses(date, drive, [path.name for path in rows], evidence)
     np.testing.assert_allclose(intrinsics, read_json(rows[0] / "meta.json")["intrinsics_px"], atol=1e-5)
     return {
-        "dataset": "KITTI", "scene": drive, "fps": 10, "prompt": "car",
+        "dataset": "KITTI", "scene": drive, "fps": 10,
         "images": [folder / "image.jpg" for folder in rows], "intrinsics": intrinsics,
         "poses": poses, "pose_source": "Synchronized KITTI OXTS and rectified image_02 calibration",
         "pose_sources": sources,
@@ -167,7 +167,7 @@ def kitti_clip(root, limit, evidence, drive="2011_09_26_drive_0005_sync"):
 def davis_clip(root, limit, scene="breakdance"):
     images = sorted((root / "JPEGImages" / "Full-Resolution" / scene).glob("*.jpg"))[:limit]
     return {
-        "dataset": "DAVIS", "scene": scene, "fps": 24, "prompt": "person", "images": images,
+        "dataset": "DAVIS", "scene": scene, "fps": 24, "images": images,
         "intrinsics": None, "poses": np.broadcast_to(np.eye(4), (len(images), 4, 4)),
         "pose_source": "Fixed camera approximation from stable background features; DAVIS has no camera poses",
         "geometry_note": "Approximate geometry · fixed camera and estimated focal length",
@@ -195,7 +195,7 @@ def indoor_action_clips(root, limit):
         frame_step = 2
         yield {
             "dataset": "IndoorActionDataset", "scene": scene, "fps": native_fps / frame_step,
-            "prompt": "person", "video": video, "max_frames": limit, "frame_step": frame_step,
+            "video": video, "max_frames": limit, "frame_step": frame_step,
             "source_split": split, "action": action, "source_fps": native_fps, "intrinsics": None,
             "intrinsics_source": "Depth Pro 2 focal estimate and centered principal point",
             "pose_source": "Fixed camera approximation from stable background features in the RGB video",
@@ -268,7 +268,7 @@ def register_irs(rows, intrinsics):
     return np.stack(poses), quality
 
 
-def irs_clip(root, limit, scene, prompt):
+def irs_clip(root, limit, scene):
     frames = {}
     for name in (".train.txt", ".test.txt", ".val.txt", ".train_extra.txt"):
         for line in (root / name).read_text(encoding="utf-8-sig").splitlines():
@@ -295,7 +295,7 @@ def irs_clip(root, limit, scene, prompt):
     else:
         raise ValueError(f"No reliably registered interval for IRS/{scene}.")
     return {
-        "dataset": "IRS", "scene": Path(scene).name, "fps": 16, "prompt": prompt,
+        "dataset": "IRS", "scene": Path(scene).name, "fps": 16,
         "images": [folder / "image.jpg" for folder in rows], "intrinsics": intrinsics, "poses": poses,
         "pose_source": "SIFT and metric RGB-D registration using prepared IRS depth. Poses are relative to the first camera.",
         "geometry_note": "Camera poses estimated from source RGB-D", "pose_validation": quality,
@@ -359,7 +359,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--max-frames", type=int, default=128)
     parser.add_argument("--width", type=int, default=960)
-    parser.add_argument("--collection", choices=("original", "expanded", "indoor-action"), default="original",
+    parser.add_argument("--collection", choices=("original", "expanded", "irs-extended", "indoor-action"), default="original",
                         help="Choose the clips to prepare for the viewer.")
     args = parser.parse_args()
     output = args.output.resolve()
@@ -374,11 +374,16 @@ def main():
         davis = root / "DAVIS-2017-trainval-Full-Resolution" / "DAVIS"
         if args.collection == "indoor-action":
             clips = indoor_action_clips(root / "IndoorActionDataset-video", args.max_frames)
+        elif args.collection == "irs-extended":
+            clips = (
+                irs_clip(root / "IRS", args.max_frames, "Store/Supermarket"),
+                irs_clip(root / "IRS", args.max_frames, "Home/ModernHotelRoom"),
+            )
         elif args.collection == "expanded":
             clips = (
-                *(irs_clip(root / "IRS", args.max_frames, scene, prompt) for scene, prompt in (
-                    ("Home/ArchVizInterior03Data", "chair"), ("Home/ArchvizKitchen_T1", "chair"),
-                    ("Home/RoyalRoom", "chair"), ("Store/ConvenienceStore_Day", "shelf"),
+                *(irs_clip(root / "IRS", args.max_frames, scene) for scene in (
+                    "Home/ArchVizInterior03Data", "Home/ArchvizKitchen_T1",
+                    "Home/RoyalRoom", "Store/ConvenienceStore_Day",
                 )),
                 ddad_clip(root / "DDAD", args.max_frames, "000049"),
                 kitti_clip(root / "KITTI", args.max_frames, staging / "kitti_pose_source", "2011_09_26_drive_0013_sync"),

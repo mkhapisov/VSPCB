@@ -280,9 +280,9 @@
     const visuals = $("visuals"), rgbToggle = $("rgb-toggle"), rgbPanel = $("rgb-panel");
     const rgbPosition = $("rgb-position"), rgbSurface = $("rgb-surface"), rgbStatus = $("rgb-status");
     const defaultDepthModel = "depth-pro-2";
-    const defaultSegmentationModel = "sam3";
+    const defaultSegmentationModel = "sam3-smolvlm";
     const depthModelLabels = {"depth-pro-2": "Depth Pro 2", "moge-3": "MoGe-3"};
-    const backendLabels = {"sam2-yolo26": "SAM2 + YOLO26", sam3: "SAM 3.1"};
+    const backendLabels = {"sam2-yolo-world": "SAM2 + YOLO-World", "sam3-smolvlm": "SAM 3.1 + SmolVLM"};
     const num = new Intl.NumberFormat();
     let renderer, worker, source, data, counts, instanceBounds, home, camera, pendingCamera, drag, job = 0, frame = 0;
     let selectedFrame = null, playback = 0;
@@ -643,8 +643,10 @@
       filter.replaceChildren(new Option("All instances", "-1"));
       $("scene-name").textContent = meta.dataset ? `${meta.dataset} · ${meta.name}` : meta.name;
       const prompt = $("prompt");
-      prompt.textContent = meta.prompt ? `SAM 3.1 prompt · ${meta.prompt}` : "";
-      prompt.hidden = !meta.prompt;
+      const vocabulary = meta.vocabulary;
+      prompt.textContent = vocabulary?.length ? `SmolVLM names · ${vocabulary.join(", ")}`
+        : vocabulary ? "SmolVLM found no object names" : "";
+      prompt.hidden = !prompt.textContent;
       const geometryNote = $("geometry-note");
       geometryNote.textContent = meta.geometry_note || "";
       geometryNote.hidden = !meta.geometry_note;
@@ -728,7 +730,6 @@
         if (!scenes.length) return;
         for (const item of scenes) {
           item.depth_model ??= defaultDepthModel;
-          item.backend ??= item.objects?.some(object => object.source === "sam3") ? "sam3" : "sam2-yolo26";
           const query = new URLSearchParams({depth_model: item.depth_model, backend: item.backend, scene: item.id});
           item.url = new URL(`/api/cloud?${query}`, location.href).href;
         }

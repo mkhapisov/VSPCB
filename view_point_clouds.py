@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 VIEWER = ROOT / "point_cloud_viewer.html"
-SEGMENTATION_MODELS = ("sam2-yolo26", "sam3")
+SEGMENTATION_MODELS = ("sam2-yolo-world", "sam3-smolvlm")
 DEPTH_MODELS = ("depth-pro-2", "moge-3")
 
 
@@ -31,19 +31,6 @@ def camera_hint(path: Path) -> list[list[float]] | None:
                 return pose.tolist()
     except (ImportError, OSError, ValueError):
         pass
-    return None
-
-
-def segmentation_backend(validation: dict) -> str | None:
-    if str(validation.get("model", "")).casefold().startswith(("sam 3", "sam3")):
-        return "sam3"
-    models = validation.get("models")
-    if (
-        isinstance(models, dict)
-        and str(models.get("detector", "")).casefold().startswith("yolo26")
-        and str(models.get("video_segmenter", "")).casefold().startswith(("sam 2", "sam2"))
-    ):
-        return "sam2-yolo26"
     return None
 
 
@@ -124,7 +111,6 @@ def catalog() -> dict[tuple[str, str, str], tuple[dict, Path]]:
             rows = validation["scenes"]
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        default_backend = segmentation_backend(validation)
         depth_model = validation.get("depth_model", "depth-pro-2")
         if depth_model not in DEPTH_MODELS or not isinstance(rows, list):
             continue
@@ -138,7 +124,7 @@ def catalog() -> dict[tuple[str, str, str], tuple[dict, Path]]:
             if dataset == "DynamicReplica":
                 continue
             identifier = f"{dataset}/{name}"
-            backend = row.get("backend", default_backend)
+            backend = row.get("backend")
             if backend not in SEGMENTATION_MODELS or (depth_model, backend, identifier) in scenes:
                 continue
             cloud = (folder / row["cloud"]).resolve()
@@ -156,7 +142,7 @@ def catalog() -> dict[tuple[str, str, str], tuple[dict, Path]]:
                     "depth_model": depth_model,
                     "dataset": dataset,
                     "name": name,
-                    "prompt": row.get("sam3_concept"),
+                    "vocabulary": row.get("vocabulary"),
                     "geometry_note": row.get("geometry_note"),
                     "objects": objects,
                     "camera": camera_hint(cloud.with_name("camera_to_world.npy")),

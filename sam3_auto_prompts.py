@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Iterable
 import gc
 import json
 from pathlib import Path
@@ -14,7 +15,7 @@ from tempfile import TemporaryDirectory
 from PIL import Image
 
 from depth_to_point_cloud import IMAGE_SUFFIXES, ordered_files
-from segment_point_cloud import CHECKPOINTS, export
+from segment_point_cloud import CHECKPOINTS, SAM3_SMOLVLM_BACKEND, SEGMENTATION_BACKENDS, export
 
 
 DEFAULT_MODEL = "HuggingFaceTB/SmolVLM-256M-Instruct"
@@ -41,25 +42,51 @@ def parse_concepts(response: str) -> list[str]:
     return list(dict.fromkeys(result))
 
 
-def discover_concepts(images: list[Path], args: argparse.Namespace) -> dict:
+def load_discovery_model(model_id: str, device):
     import torch
     from transformers import AutoModelForMultimodalLM, AutoProcessor
 
+    dtype = torch.float32
+    if device.type == "cuda":
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    print(f"Loading {model_id} for prompt discovery.", flush=True)
+    processor = AutoProcessor.from_pretrained(model_id)
+    model = AutoModelForMultimodalLM.from_pretrained(model_id, dtype=dtype).to(device).eval()
+    return model, processor
+
+
+def sample_frame_indices(frame_count: int, samples: int) -> list[int]:
+    count = min(samples, frame_count)
+    return [round(i * (frame_count - 1) / max(count - 1, 1)) for i in range(count)]
+
+
+def discover_concepts(images: list[Path], args: argparse.Namespace, loaded=None, allow_empty: bool = False) -> dict:
+    import torch
+
     device = torch.device(args.device)
-    if device.type != "cuda" or not torch.cuda.is_available():
+    if loaded is None and (device.type != "cuda" or not torch.cuda.is_available()):
         raise ValueError("The SAM3 experiment requires a CUDA device.")
-    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-    print(f"Loading {args.model} for prompt discovery.", flush=True)
-    processor = AutoProcessor.from_pretrained(args.model)
-    model = AutoModelForMultimodalLM.from_pretrained(args.model, dtype=dtype).to(device).eval()
-    count = min(args.samples, len(images))
-    indices = [round(i * (len(images) - 1) / max(count - 1, 1)) for i in range(count)]
+
+    def samples():
+        for index in sample_frame_indices(len(images), args.samples):
+            with Image.open(images[index]) as original:
+                image = original.convert("RGB")
+            yield index, image
+
+    return discover_frame_concepts(samples(), args, loaded, allow_empty)
+
+
+def discover_frame_concepts(
+    samples: Iterable[tuple[int, Image.Image]], args: argparse.Namespace, loaded=None, allow_empty: bool = False
+) -> dict:
+    import torch
+
+    device = torch.device(args.device)
+    model, processor = loaded if loaded is not None else load_discovery_model(args.model, device)
     observations = []
     frequencies = Counter()
     with torch.inference_mode():
-        for index in indices:
-            with Image.open(images[index]) as original:
-                image = original.convert("RGB")
+        for index, image in samples:
             image.thumbnail((700, 700), Image.Resampling.LANCZOS)
             messages = [{"role": "user", "content": [
                 {"type": "image", "image": image},
@@ -84,7 +111,7 @@ def discover_concepts(images: list[Path], args: argparse.Namespace) -> dict:
                 frequencies.update(concepts)
                 print(f"Frame {index}: {', '.join(concepts)}", flush=True)
             observations.append(observation)
-    if not frequencies:
+    if not frequencies and not allow_empty:
         raise ValueError("Prompt discovery produced no valid concepts.")
     return {
         "model": args.model,
@@ -113,10 +140,10 @@ def run(args: argparse.Namespace) -> None:
     report = json.loads(args.report.read_text(encoding="utf-8"))
     if report.get("depth_model") != "depth-pro-2":
         raise ValueError("Use a Depth Pro 2 validation.json from build_viewer_clips.py.")
-    row = next((row for row in report["scenes"] if row["backend"] == "sam3"
+    row = next((row for row in report["scenes"] if row.get("backend") in SEGMENTATION_BACKENDS
                 and f"{row['dataset']}/{row['scene']}" == args.scene), None)
     if row is None:
-        raise ValueError(f"No SAM3 result for {args.scene!r} in the input report.")
+        raise ValueError(f"No supported result for {args.scene!r} in the input report.")
     run_dir = args.report.resolve().parent
     dataset, scene = row["dataset"], row["scene"]
     original = (run_dir / row["cloud"]).resolve().parent
@@ -157,11 +184,11 @@ def run(args: argparse.Namespace) -> None:
         stride = args.stride if args.stride is not None else report.get("point_stride_px", 4)
         vertices, instances = export(argparse.Namespace(
             rgb=rgb, depth=geometry / "depth", intrinsics=intrinsics, poses=poses, output=staging,
-            backend="sam3", prompt=concepts[0], sam3_prompts=concepts, device=args.device,
+            backend=SAM3_SMOLVLM_BACKEND, device=args.device,
             sam3_checkpoint=checkpoint,
             sam3_max_objects=16, sam3_batch_size=args.sam3_batch_size,
             colors="instance", stride=stride, min_depth=0, max_depth=float("inf"),
-        ))
+        ), discovery=discovery)
         for path in (intrinsics, poses, frame_manifest):
             copyfile(path, staging / path.name)
         offsets = json.loads((staging / "frame_offsets.json").read_text(encoding="utf-8"))
@@ -173,11 +200,11 @@ def run(args: argparse.Namespace) -> None:
             "prompt_discovery": "prompt_discovery.json",
             "scenes": [{
                 **row, "scene": title, "cloud": "scene.ply", "vertices": vertices,
-                "sam3_concept": ", ".join(concepts), "cloud_frame_vertex_offsets": offsets,
+                "backend": SAM3_SMOLVLM_BACKEND, "vocabulary": concepts,
+                "cloud_frame_vertex_offsets": offsets,
             }],
         }
-        for filename, payload in (("prompt_discovery.json", discovery), ("validation.json", result)):
-            (staging / filename).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        (staging / "validation.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         staging.rename(args.output)
     print(f"Saved {dataset}/{title}: {vertices:,} points, {instances} instance records.", flush=True)
 

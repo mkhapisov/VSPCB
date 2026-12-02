@@ -13,7 +13,7 @@ from PIL import Image
 
 from depth_to_point_cloud import VERTEX_DTYPE, load_intrinsics, load_poses, rgb_frames, write_ply
 from segment_point_cloud import POINT_LABEL_FIELDS
-from view_point_clouds import SEGMENTATION_MODELS, clip_frame_rate, segmentation_backend
+from view_point_clouds import SEGMENTATION_MODELS, clip_frame_rate
 
 
 DEFAULT_CHECKPOINT = Path(__file__).resolve().parent / "checkpoints" / "moge3_vitg.pt"
@@ -27,7 +27,6 @@ def scene_runs(reports: list[Path], selected: set[str]):
     scenes = {}
     for report in reports:
         validation = read_json(report)
-        default_backend = segmentation_backend(validation)
         for row in validation["scenes"]:
             dataset, name = row["dataset"], row["scene"]
             scene = f"{dataset}/{name}"
@@ -35,9 +34,9 @@ def scene_runs(reports: list[Path], selected: set[str]):
                 continue
             if any(Path(part).name != part or part in ("", ".", "..") for part in (dataset, name)):
                 raise ValueError(f"Invalid dataset or scene name in {report}: {scene}")
-            backend = row.get("backend", default_backend)
+            backend = row.get("backend")
             if backend not in SEGMENTATION_MODELS:
-                raise ValueError(f"Unknown segmentation backend for {scene} in {report}.")
+                continue
             variants = scenes.setdefault((dataset, name), {})
             if backend in variants:
                 raise ValueError(f"Duplicate {backend} result for {scene}.")
@@ -152,10 +151,11 @@ def export_scene(model, dataset, name, variants, staging, roots, args):
                 json.dumps({**source, "root": str(root)}, indent=2) + "\n", encoding="utf-8"
             )
             rows.append({
-                "dataset": dataset, "scene": name, "backend": backend, "sam3_concept": original.get("sam3_concept"),
+                "dataset": dataset, "scene": name, "backend": backend,
                 "cloud": cloud.relative_to(staging).as_posix(), "frames": len(frame_paths), "vertices": count,
                 "fps": fps, "cloud_frame_vertex_offsets": offsets,
-                **{key: original[key] for key in ("pose_source", "pose_sources", "intrinsics_source", "geometry_note") if key in original},
+                **{key: original[key] for key in ("pose_source", "pose_sources", "intrinsics_source", "geometry_note", "vocabulary")
+                   if key in original},
             })
             print(f"Exported {backend} cloud with {count:,} points.", flush=True)
     return rows

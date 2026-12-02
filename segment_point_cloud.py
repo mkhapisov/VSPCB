@@ -1,12 +1,13 @@
-"""Track video instances with SAM3 or YOLO26 and SAM2, then label RGB-D point clouds."""
+"""Track video instances with SAM3 or YOLO and SAM2, then label RGB-D point clouds."""
 
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 from collections.abc import Iterator, Sequence
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from colorsys import hsv_to_rgb
 from itertools import islice, zip_longest
 from pathlib import Path
@@ -28,6 +29,12 @@ from depth_to_point_cloud import (
 
 
 CHECKPOINTS = Path(__file__).resolve().parent / "checkpoints"
+WORLD_CHECKPOINT = CHECKPOINTS / "yolov8s-worldv2.pt"
+WORLD_BACKEND = "sam2-yolo-world"
+SAM3_SMOLVLM_BACKEND = "sam3-smolvlm"
+SEGMENTATION_BACKENDS = (WORLD_BACKEND, SAM3_SMOLVLM_BACKEND)
+DEFAULT_SAM3_PROMPT_LIMIT = 6
+BACKGROUND_CONCEPTS = frozenset(("background", "ceiling", "floor", "grass", "road", "sky", "wall"))
 POINT_LABEL_FIELDS = ("instance_id", "class_id")
 RGBDFrame = tuple[int, np.ndarray, Path]
 LabeledFrame = tuple[RGBDFrame, np.ndarray]
@@ -35,6 +42,7 @@ LabeledFrame = tuple[RGBDFrame, np.ndarray]
 
 class InstanceRegistry:
     def __init__(self):
+        self.track_confidences: dict[int, float] = {}
         self.objects = [
             {
                 "instance_id": 0,
@@ -59,36 +67,50 @@ class InstanceRegistry:
         )
         return instance_id
 
+    def observe_track_confidence(self, instance_id: int, score: float) -> None:
+        if math.isfinite(score) and score > self.track_confidences.get(instance_id, -math.inf):
+            self.track_confidences[instance_id] = float(score)
+
 
 class VideoSegmenter(InstanceRegistry):
     def __init__(self, args: argparse.Namespace):
         import torch
-        from sam2.automatic_mask_generator import SAM2AutomaticMaskGenerator
-        from sam2.build_sam import build_sam2_video_predictor
-        from ultralytics import YOLO
+        from ultralytics import YOLOWorld
 
         super().__init__()
         self.torch = torch
         self.device = args.device or ("cuda:0" if torch.cuda.is_available() else "cpu")
-        self.detector = YOLO(str(args.yolo))
-        self.predictor = build_sam2_video_predictor(
+        self.detector = YOLOWorld(str(args.yolo))
+        self.world_vocabulary: tuple[str, ...] = ()
+        self.predictor = self.build_predictor(args)
+        self.detection_confidence = args.confidence
+        self.clip_length = args.clip_length
+        self.track_ids: dict[int, int] = {}
+
+    def build_predictor(self, args):
+        from sam2.build_sam import build_sam2_video_predictor
+
+        return build_sam2_video_predictor(
             args.sam_config,
             str(args.sam_checkpoint),
             device=self.device,
             # The optional SAM2 CUDA extension is unnecessary for mask propagation.
             apply_postprocessing=False,
         )
-        self.discover = (
-            SAM2AutomaticMaskGenerator(self.predictor, points_per_side=24, points_per_batch=32)
-            if args.auto_masks
-            else None
-        )
-        self.detection_confidence = args.confidence
-        self.auto_limit = args.auto_masks
-        self.clip_length = args.clip_length
-        self.track_ids: dict[int, int] = {}
+
+    def set_world_classes(self, names: Sequence[str]) -> None:
+        vocabulary = tuple(names)
+        if vocabulary and vocabulary != self.world_vocabulary:
+            self.detector.set_classes(list(vocabulary))
+            # set_classes discards the predictor, so track() will register fresh callbacks.
+            self.detector.reset_callbacks()
+        self.world_vocabulary = vocabulary
 
     def label_video(self, records: Iterator[RGBDFrame]) -> Iterator[LabeledFrame]:
+        if not self.world_vocabulary:
+            for record in records:
+                yield record, np.zeros(record[1].shape[:2], dtype=np.int32)
+            return
         previous_rgb = previous_labels = None
         while clip := list(islice(records, self.clip_length)):
             frames = [rgb for _, rgb, _ in clip]
@@ -119,17 +141,19 @@ class VideoSegmenter(InstanceRegistry):
             if boxes is None or boxes.id is None:
                 continue
             boxes = boxes.cpu().numpy()
-            for track_id, class_id, box in zip(boxes.id, boxes.cls, boxes.xyxy, strict=True):
+            for track_id, class_id, box, confidence in zip(boxes.id, boxes.cls, boxes.xyxy, boxes.conf, strict=True):
                 track_id, class_id = int(track_id), int(class_id)
                 if track_id not in self.track_ids:
                     self.track_ids[track_id] = self.add_instance(
-                        "yolo26", class_id, result.names[class_id]
+                        "yolo-world", class_id, result.names[class_id]
                     )
-                prompts.setdefault(self.track_ids[track_id], (index, box))
+                instance_id = self.track_ids[track_id]
+                self.observe_track_confidence(instance_id, confidence)
+                prompts.setdefault(instance_id, (index, box))
         return prompts
 
     def resolve_masks(self, index, object_ids, logits, first_frame: dict[int, int]) -> np.ndarray:
-        """Resolve overlapping masks, giving detector-backed tracks priority."""
+        """Resolve overlapping masks using the strongest active SAM2 logit."""
         torch = self.torch
         active = torch.tensor(
             [first_frame[object_id] <= index for object_id in object_ids], device=logits.device
@@ -137,35 +161,7 @@ class VideoSegmenter(InstanceRegistry):
         scores = logits[:, 0].masked_fill(~active[:, None, None], -torch.inf)
         ids = torch.as_tensor(object_ids, device=logits.device, dtype=torch.int32)
         best, indices = scores.max(dim=0)
-        labels = torch.where(best > 0, ids[indices], 0)
-        known_slots = [
-            slot for slot, object_id in enumerate(object_ids)
-            if self.objects[object_id]["source"] == "yolo26"
-        ]
-        if 0 < len(known_slots) < len(object_ids):
-            known_indices = torch.tensor(known_slots, device=logits.device)
-            best, indices = scores.index_select(0, known_indices).max(dim=0)
-            labels = torch.where(best > 0, ids[known_indices[indices]], labels)
-        return labels.cpu().numpy()
-
-    def discover_masks(self, image: np.ndarray, occupied: np.ndarray) -> Iterator[np.ndarray]:
-        """Propose class-agnostic regions in pixels not already covered by tracks."""
-        if self.discover is None:
-            return
-        proposals = sorted(
-            self.discover.generate(image), key=lambda item: item["predicted_iou"], reverse=True
-        )
-        count = 0
-        for proposal in proposals:
-            mask = proposal["segmentation"]
-            area = proposal["area"]
-            if area < 64 or area > 0.9 * mask.size or np.count_nonzero(mask & occupied) > 0.5 * area:
-                continue
-            yield mask
-            occupied |= mask
-            count += 1
-            if count == self.auto_limit:
-                return
+        return torch.where(best > 0, ids[indices], 0).cpu().numpy()
 
     def segment(
         self, frames: Sequence[np.ndarray], carried_labels: np.ndarray | None
@@ -173,8 +169,8 @@ class VideoSegmenter(InstanceRegistry):
         """Segment one clip, reusing visible masks on the one-frame overlap."""
         start = 0 if carried_labels is None else 1
         prompts = self.detect_prompts(frames, start)
-        if not prompts and carried_labels is None and self.discover is None:
-            for frame in frames:
+        if not prompts and (carried_labels is None or not carried_labels.any()):
+            for frame in frames[start:]:
                 yield np.zeros(frame.shape[:2], dtype=np.int32)
             return
 
@@ -197,54 +193,43 @@ class VideoSegmenter(InstanceRegistry):
                 self.predictor.add_new_points_or_box(state, index, object_id, box=box)
                 first_frame.setdefault(object_id, index)
 
-            if self.discover is not None:
-                occupied = np.zeros(frames[start].shape[:2], dtype=bool)
-                if first_frame:
-                    probe = self.predictor.propagate_in_video(
-                        state, start_frame_idx=start, max_frame_num_to_track=0
-                    )
-                    try:
-                        occupied = self.resolve_masks(*next(probe), first_frame) > 0
-                    finally:
-                        probe.close()
-                for mask in self.discover_masks(frames[start], occupied):
-                    object_id = self.add_instance("sam2_auto")
-                    self.predictor.add_new_mask(state, start, object_id, mask)
-                    first_frame[object_id] = start
-
-            if not first_frame:
-                for frame in frames[start:]:
-                    yield np.zeros(frame.shape[:2], dtype=np.int32)
-                return
             for index, object_ids, logits in self.predictor.propagate_in_video(
                 state, start_frame_idx=start
             ):
                 yield self.resolve_masks(index, object_ids, logits, first_frame)
 
 
+def build_sam3_tracker(args, device):
+    import torch
+    from sam3.model_builder import build_sam3_predictor
+
+    device = torch.device(device)
+    if device.type != "cuda" or not torch.cuda.is_available():
+        raise ValueError("The bundled SAM 3.1 video predictor requires a CUDA device.")
+    with torch.cuda.device(device):
+        return build_sam3_predictor(
+            checkpoint_path=str(args.sam3_checkpoint),
+            version="sam3.1",
+            use_fa3=False,
+            use_rope_real=False,
+            async_loading_frames=False,
+            max_num_objects=args.sam3_max_objects,
+            grounding_batch_size=args.sam3_batch_size,
+        )
+
+
 class Sam3VideoSegmenter(InstanceRegistry):
     def __init__(self, args: argparse.Namespace):
         import torch
-        from sam3.model_builder import build_sam3_predictor
 
         super().__init__()
         self.torch = torch
         self.device = torch.device(args.device or "cuda:0")
-        if self.device.type != "cuda" or not torch.cuda.is_available():
-            raise ValueError("The bundled SAM 3.1 video predictor requires a CUDA device.")
-        self.prompt = args.prompt
-        self.prompts = getattr(args, "sam3_prompts", None) or (args.prompt,)
+        self.prompt = ""
+        self.prompts: Sequence[str] = ()
+        self.prompt_failures: list[dict] = []
         self.track_ids: dict[int, int] = {}
-        with torch.cuda.device(self.device):
-            self.predictor = build_sam3_predictor(
-                checkpoint_path=str(args.sam3_checkpoint),
-                version="sam3.1",
-                use_fa3=False,
-                use_rope_real=False,
-                async_loading_frames=False,
-                max_num_objects=args.sam3_max_objects,
-                grounding_batch_size=args.sam3_batch_size,
-            )
+        self.predictor = build_sam3_tracker(args, self.device)
 
     def labels(self, outputs: dict, shape: tuple[int, int]) -> np.ndarray:
         ids = outputs["out_obj_ids"]
@@ -263,7 +248,9 @@ class Sam3VideoSegmenter(InstanceRegistry):
                 instance_id = self.add_instance("sam3", 0, self.prompt)
                 self.track_ids[model_id] = instance_id
                 self.objects[instance_id]["model_instance_id"] = model_id
-            labels[mask] = self.track_ids[model_id]
+            instance_id = self.track_ids[model_id]
+            self.observe_track_confidence(instance_id, scores[index])
+            labels[mask] = instance_id
         return labels
 
     def predict_clip(self, directory: Path) -> Iterator[dict]:
@@ -288,10 +275,22 @@ class Sam3VideoSegmenter(InstanceRegistry):
                 predict({"type": "close_session", "session_id": session})
 
     def clip_masks(self, directory: Path, frame_count: int, shape: tuple[int, int]) -> Iterator[np.ndarray]:
-        for index, response in zip(range(frame_count), self.predict_clip(directory), strict=True):
-            if response["frame_index"] != index:
-                raise ValueError(f"SAM3 returned frame {response['frame_index']} at position {index}.")
-            yield self.labels(response["outputs"], shape)
+        completed = 0
+        try:
+            for index, response in zip(range(frame_count), self.predict_clip(directory), strict=True):
+                if response["frame_index"] != index:
+                    raise ValueError(f"SAM3 returned frame {response['frame_index']} at position {index}.")
+                mask = self.labels(response["outputs"], shape)
+                completed = index + 1
+                yield mask
+        except RuntimeError as error:
+            if str(error) != "No points are provided; please add points first":
+                raise
+            self.prompt_failures.append({"prompt": self.prompt, "frames_completed": completed, "reason": str(error)})
+            print(f"SAM3 lost tracker conditioning for {self.prompt!r} after {completed}/{frame_count} frames. "
+                  f"Using empty masks for the rest of this prompt.", flush=True)
+            for _ in range(completed, frame_count):
+                yield np.zeros(shape, dtype=np.int32)
 
     def combine_prompts(self, directory: Path, frame_count: int, shape: tuple[int, int]) -> Iterator[np.ndarray]:
         scratch = directory.parent
@@ -307,6 +306,8 @@ class Sam3VideoSegmenter(InstanceRegistry):
                 continue
             aliases = match_prompt_tracks(merged, pending, first_id, len(self.objects))
             for new_id, old_id in aliases.items():
+                if new_id in self.track_confidences:
+                    self.observe_track_confidence(old_id, self.track_confidences[new_id])
                 concepts = self.objects[old_id].setdefault("matched_prompts", [])
                 if self.prompt not in concepts:
                     concepts.append(self.prompt)
@@ -327,10 +328,18 @@ class Sam3VideoSegmenter(InstanceRegistry):
             lookup[old_id] = len(objects)
             objects.append({**self.objects[old_id], "instance_id": len(objects)})
         self.objects = objects
+        self.track_confidences = {
+            int(lookup[old_id]): score for old_id, score in self.track_confidences.items() if old_id in used
+        }
         for path in merged:
             yield lookup[np.load(path)]
 
     def label_video(self, records: Iterator[RGBDFrame]) -> Iterator[LabeledFrame]:
+        self.prompt_failures.clear()
+        if not self.prompts:
+            for record in records:
+                yield record, np.zeros(record[1].shape[:2], dtype=np.int32)
+            return
         with TemporaryDirectory(prefix="vspcb-sam3-") as temporary:
             directory = Path(temporary) / "rgb"
             directory.mkdir()
@@ -403,11 +412,49 @@ def paired_frames(
         yield index, rgb, depth_file
 
 
-def export(args: argparse.Namespace) -> tuple[int, int]:
+def clip_prompt_discovery(args: argparse.Namespace, frame_count: int) -> dict:
+    if args.reuse_prompts is not None:
+        report = json.loads(args.reuse_prompts.read_text(encoding="utf-8-sig"))
+    else:
+        import torch
+
+        from sam3_auto_prompts import DEFAULT_MODEL, LOCAL_MODEL, discover_frame_concepts, sample_frame_indices
+
+        device = args.device or ("cuda:0" if torch.cuda.is_available() else "cpu")
+        model = str(LOCAL_MODEL) if (LOCAL_MODEL / "model.safetensors").is_file() else DEFAULT_MODEL
+        indices = sample_frame_indices(frame_count, args.vlm_samples)
+        selected = set(indices)
+        with closing(rgb_frames(args.rgb)) as frames:
+            samples = ((index, Image.fromarray(rgb)) for index, rgb in enumerate(islice(frames, indices[-1] + 1))
+                       if index in selected)
+            report = discover_frame_concepts(samples, argparse.Namespace(model=model, device=device), allow_empty=True)
+        gc.collect()
+        if torch.device(device).type == "cuda":
+            torch.cuda.empty_cache()
+
+    frequencies = report.get("concept_frequencies") if isinstance(report, dict) else None
+    if not isinstance(frequencies, dict) or any(
+        not name.strip() or type(count) is not int or count < 1 for name, count in frequencies.items()
+    ):
+        raise ValueError("The SmolVLM report must contain positive concept frequencies.")
+    concepts = report.get("selected_concepts", sorted(frequencies, key=frequencies.__getitem__, reverse=True))
+    if not isinstance(concepts, list) or any(not isinstance(name, str) or name not in frequencies for name in concepts):
+        raise ValueError("Every selected concept must come from the SmolVLM report.")
+    return {**report, "selected_concepts": list(dict.fromkeys(concepts))}
+
+
+def select_sam3_concepts(names: Sequence[str], limit: int, excluded=BACKGROUND_CONCEPTS) -> list[str]:
+    return [name for name in names if name.casefold() not in excluded
+            and name.casefold().removesuffix("s") not in excluded][:limit]
+
+
+def export(args: argparse.Namespace, *, discovery: dict | None = None) -> tuple[int, int]:
+    if args.backend not in SEGMENTATION_BACKENDS:
+        raise ValueError(f"Unknown segmentation backend {args.backend!r}.")
     if not args.rgb.exists():
         raise ValueError(f"RGB input does not exist at {args.rgb}.")
-    use_sam3 = args.backend == "sam3"
-    checkpoint = args.sam3_checkpoint if use_sam3 else args.sam_checkpoint
+    use_world = args.backend == WORLD_BACKEND
+    checkpoint = args.sam_checkpoint if use_world else args.sam3_checkpoint
     if not checkpoint.is_file():
         raise ValueError(f"Segmentation checkpoint does not exist at {checkpoint}.")
     if args.output.exists():
@@ -415,8 +462,22 @@ def export(args: argparse.Namespace) -> tuple[int, int]:
     depth_files = ordered_files(args.depth, DEPTH_SUFFIXES)
     inverse_intrinsics, calibrated_size = load_intrinsics(args.intrinsics, len(depth_files))
     poses = load_poses(args.poses, len(depth_files)) if args.poses is not None else None
-    print("Loading SAM 3.1." if use_sam3 else "Loading YOLO26 and SAM2.", flush=True)
-    segmenter = Sam3VideoSegmenter(args) if use_sam3 else VideoSegmenter(args)
+    prepared_prompts = discovery is not None
+    if discovery is None:
+        discovery = clip_prompt_discovery(args, len(depth_files))
+    print("Loading YOLO-World and SAM2." if use_world else "Loading SAM 3.1.", flush=True)
+    segmenter_type = VideoSegmenter if use_world else Sam3VideoSegmenter
+    segmenter = segmenter_type(args)
+    concepts = discovery["selected_concepts"]
+    if use_world:
+        print(f"YOLO-World vocabulary: {', '.join(concepts) or '(empty)'}.", flush=True)
+        segmenter.set_world_classes(concepts)
+    else:
+        if not prepared_prompts:
+            concepts = select_sam3_concepts(concepts, args.sam3_max_prompts)
+        print(f"SAM 3.1 text prompts: {', '.join(concepts) or '(empty)'}.", flush=True)
+        segmenter.prompts = concepts
+    discovery = {**discovery, "selected_concepts": concepts}
     frame_offsets = [0]
 
     def labeled_clouds(output: Path):
@@ -463,6 +524,9 @@ def export(args: argparse.Namespace) -> tuple[int, int]:
         if not count:
             raise ValueError("No 3D points remain after filtering depth.")
         (staging / "objects.json").write_text(json.dumps(segmenter.objects, indent=2), encoding="utf-8")
+        if not use_world and segmenter.prompt_failures:
+            discovery["prompt_failures"] = segmenter.prompt_failures
+        (staging / "prompt_discovery.json").write_text(json.dumps(discovery, indent=2), encoding="utf-8")
         staging.rename(args.output)
     return count, len(segmenter.objects) - 1
 
@@ -479,10 +543,9 @@ def main() -> None:
     parser.add_argument("--output", "-o", type=Path, required=True, help="New output directory.")
     parser.add_argument("--poses", type=Path, help="One 4x4 camera-to-world matrix per frame in .npy or JSON.")
     parser.add_argument(
-        "--backend", choices=("sam2-yolo26", "sam3"), default="sam2-yolo26",
-        help="Video segmentation backend. The sam3 option uses SAM 3.1 on CUDA.",
+        "--backend", choices=SEGMENTATION_BACKENDS, default=WORLD_BACKEND,
+        help="Video segmentation backend. Use sam3-smolvlm to discover SAM3 text prompts automatically.",
     )
-    parser.add_argument("--prompt", default="object", help="SAM3 text concept. Defaults to 'object'.")
     parser.add_argument(
         "--sam3-checkpoint", type=Path, default=CHECKPOINTS / "sam3" / "sam3.1_multiplex.pt",
     )
@@ -490,38 +553,35 @@ def main() -> None:
     parser.add_argument(
         "--sam3-batch-size", type=int, default=4, help="SAM3 image encoder batch size. Defaults to 4.",
     )
-    parser.add_argument("--yolo", type=Path, default=CHECKPOINTS / "yolo26n.pt", help="YOLO26 Detect weights.")
+    parser.add_argument("--yolo", type=Path, default=WORLD_CHECKPOINT, help="YOLO-World detector weights.")
+    parser.add_argument("--vlm-samples", "--world-samples", type=int, default=5, help="Number of RGB frames to show SmolVLM.")
+    parser.add_argument("--reuse-prompts", "--world-prompt-report", type=Path, help="Reuse an existing SmolVLM prompt_discovery.json.")
+    parser.add_argument("--sam3-max-prompts", type=int, default=DEFAULT_SAM3_PROMPT_LIMIT,
+                        help="Maximum object names for sam3-smolvlm. Defaults to 6.")
     parser.add_argument("--sam-checkpoint", type=Path, default=CHECKPOINTS / "sam2.1_hiera_large.pt")
     parser.add_argument("--sam-config", default="configs/sam2.1/sam2.1_hiera_l.yaml")
     parser.add_argument("--device", help="Model device, such as cuda:0 or cpu.")
     parser.add_argument("--confidence", type=float, default=0.25, help="YOLO detection confidence threshold.")
     parser.add_argument("--clip-length", type=int, default=16, help="Number of new frames per SAM2 clip.")
-    parser.add_argument("--auto-masks", type=int, default=12, help="Extra mask proposals per clip. 0 disables.")
     parser.add_argument("--colors", choices=("instance", "rgb"), default="instance", help="PLY vertex colors.")
     parser.add_argument("--stride", type=int, default=1, help="Keep every Nth pixel on each axis.")
     parser.add_argument("--min-depth", type=float, default=0, help="Minimum accepted depth in meters.")
     parser.add_argument("--max-depth", type=float, default=math.inf, help="Maximum accepted depth in meters.")
     args = parser.parse_args()
-    if args.clip_length < 1 or args.stride < 1 or args.auto_masks < 0:
-        parser.error("--clip-length and --stride must be positive, and --auto-masks must be nonnegative")
+    use_world = args.backend == WORLD_BACKEND
+    if args.vlm_samples < 1:
+        parser.error("SmolVLM requires a positive --vlm-samples value")
+    if args.clip_length < 1 or args.stride < 1:
+        parser.error("--clip-length and --stride must be positive")
     if not 0 < args.confidence <= 1 or not 0 <= args.min_depth < args.max_depth:
         parser.error("require 0 < --confidence <= 1 and 0 <= --min-depth < --max-depth")
-    args.prompt = args.prompt.strip()
-    if args.backend == "sam3" and (
-        not args.prompt or min(args.sam3_max_objects, args.sam3_batch_size) < 1
-    ):
-        parser.error("SAM3 requires a nonempty --prompt and positive object and batch limits")
+    if not use_world and min(args.sam3_max_objects, args.sam3_batch_size, args.sam3_max_prompts) < 1:
+        parser.error("SAM3 requires positive object, batch, and prompt limits")
     try:
         count, objects = export(args)
     except ImportError as error:
-        dependencies = "einops ftfy regex scipy iopath pycocotools" if args.backend == "sam3" else (
-            "hydra-core iopath ultralytics lap"
-        )
-        if args.backend == "sam3":
-            import sys
-
-            dependencies += " triton-windows" if sys.platform == "win32" else " triton"
-        parser.exit(1, f"{error}\nInstall the backend dependencies with python -m pip install {dependencies}\n")
+        setup = "YOLO-World" if use_world else "SAM 3.1 and SmolVLM"
+        parser.exit(1, f"{error}\nSee the {setup} setup in README.md.\n")
     except (OSError, ValueError, np.linalg.LinAlgError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
     print(f"Wrote {count:,} points and {objects} instance records to {args.output}.")

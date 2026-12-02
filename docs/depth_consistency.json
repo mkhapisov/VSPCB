@@ -1,0 +1,65 @@
+{
+  "metric": "relative_depth_drift",
+  "reference": "Held-out clips with available calibrated poses",
+  "definition": "Mean absolute difference between prediction/reference ratios for adjacent indexed frames, over their common valid reference correspondences.",
+  "visibility": "Unproject source reference depth using calibration, transform into the target frame, and accept the nearest target pixel if its reference depth agrees within max(0.05 m, 2%).",
+  "validity": "Both depth models must have finite positive predictions at both matched pixels.",
+  "settings": {
+    "depth-pro-2": {
+      "max_width": 960,
+      "preset": "depthpro2-h",
+      "mode": "buffered",
+      "window": 12,
+      "overlap": 3
+    },
+    "moge-3": {
+      "max_width": 960,
+      "resolution_level": 9,
+      "refine_steps": 3,
+      "batch_size": 2,
+      "mixed_precision": "fp16",
+      "force_projection": false
+    }
+  },
+  "scenes": [
+    {
+      "dataset": "IRS",
+      "sequence": "Home/ArchvizKitchen_T1",
+      "frames": 12,
+      "scored_pairs": 11,
+      "reference_matches": 2616544,
+      "scored_matches": 2616541,
+      "relative_depth_drift": {
+        "depth-pro-2": 0.009496761408128983,
+        "moge-3": 0.016027333542971388
+      },
+      "pose_source": "IRS RGB-D registration"
+    },
+    {
+      "dataset": "DDAD",
+      "sequence": "000178",
+      "frames": 40,
+      "scored_pairs": 39,
+      "reference_matches": 20564,
+      "scored_matches": 20563,
+      "relative_depth_drift": {
+        "depth-pro-2": 0.01572641860805319,
+        "moge-3": 0.021135253590985545
+      },
+      "pose_source": "DDAD camera poses"
+    },
+    {
+      "dataset": "KITTI",
+      "sequence": "2011_09_26_drive_0013_sync/image_02",
+      "frames": 40,
+      "scored_pairs": 39,
+      "reference_matches": 731100,
+      "scored_matches": 731100,
+      "relative_depth_drift": {
+        "depth-pro-2": 0.01694385393290512,
+        "moge-3": 0.019930238902717987
+      },
+      "pose_source": "Synchronized KITTI OXTS camera poses"
+    }
+  ]
+}

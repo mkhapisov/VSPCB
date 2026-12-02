@@ -1,4 +1,4 @@
-"""Run buffered Depth Pro 2 and the viewer's two segmenters on prepared clips."""
+"""Run buffered Depth Pro 2 and video segmentation on prepared clips."""
 
 from __future__ import annotations
 
@@ -16,7 +16,11 @@ import numpy as np
 
 from depth_to_point_cloud import load_poses, rgb_frames
 from prepare_viewer_clips import read_json, write_json
-from segment_point_cloud import CHECKPOINTS, export
+from segment_point_cloud import (
+    CHECKPOINTS, DEFAULT_SAM3_PROMPT_LIMIT, SAM3_SMOLVLM_BACKEND,
+    WORLD_BACKEND, WORLD_CHECKPOINT, export,
+)
+from view_point_clouds import SEGMENTATION_MODELS
 from video_depth import local_checkpoint
 
 
@@ -68,19 +72,23 @@ def predict_depth(clip, prepared, result, model, transform):
         staging.rename(result)
 
 
-def export_clip(clip, prepared, report_dir, backend, stride):
+def export_clip(clip, prepared, report_dir, backend, stride, max_prompts=DEFAULT_SAM3_PROMPT_LIMIT):
     name = Path(clip["dataset"]) / clip["scene"]
     source = prepared / name
     geometry = report_dir / "geometry" / name
     output = report_dir / backend / name
     if not output.exists():
+        saved_report = report_dir / WORLD_BACKEND / name / "prompt_discovery.json"
+        reuse_prompts = saved_report if backend == SAM3_SMOLVLM_BACKEND and saved_report.is_file() else None
         args = argparse.Namespace(
             rgb=geometry / "rgb", depth=geometry / "depth", intrinsics=geometry / "intrinsics.json",
-            poses=source / "camera_to_world.npy", output=output, backend=backend, prompt=clip["prompt"],
+            poses=source / "camera_to_world.npy", output=output, backend=backend,
             sam3_checkpoint=CHECKPOINTS / "sam3" / "sam3.1_multiplex.pt", sam3_max_objects=16, sam3_batch_size=4,
-            yolo=CHECKPOINTS / "yolo26n.pt", sam_checkpoint=CHECKPOINTS / "sam2.1_hiera_large.pt",
+            yolo=WORLD_CHECKPOINT,
+            reuse_prompts=reuse_prompts, vlm_samples=5, sam3_max_prompts=max_prompts,
+            sam_checkpoint=CHECKPOINTS / "sam2.1_hiera_large.pt",
             sam_config="configs/sam2.1/sam2.1_hiera_l.yaml", device="cuda:0", confidence=.25,
-            clip_length=16, auto_masks=0, colors="instance", stride=stride, min_depth=0, max_depth=math.inf,
+            clip_length=16, colors="instance", stride=stride, min_depth=0, max_depth=math.inf,
         )
         print(f"Segmenting {name.as_posix()} using {backend}.", flush=True)
         export(args)
@@ -95,9 +103,9 @@ def export_clip(clip, prepared, report_dir, backend, stride):
         sources["geometry_note"] = clip["geometry_note"]
     elif clip["dataset"] == "DAVIS":
         sources["geometry_note"] = "Approximate geometry · fixed camera and estimated focal length"
+    sources["vocabulary"] = read_json(output / "prompt_discovery.json")["selected_concepts"]
     return {
         "dataset": clip["dataset"], "scene": clip["scene"], "backend": backend,
-        "sam3_concept": clip["prompt"] if backend == "sam3" else None,
         "cloud": (output / "scene.ply").relative_to(report_dir).as_posix(),
         "frames": clip["frames"], "vertices": offsets[-1], "fps": clip["fps"], "cloud_frame_vertex_offsets": offsets,
         "intrinsics_source": clip.get("intrinsics_source", "Depth Pro 2 focal estimate and centered principal point"
@@ -114,13 +122,24 @@ def main():
     parser.add_argument("prepared", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--stride", type=int, default=4)
+    parser.add_argument("--backend", action="append", choices=SEGMENTATION_MODELS,
+                        help="Segmentation backend to export. Repeat to select several. Defaults to both.")
+    parser.add_argument("--scene", metavar="DATASET/SCENE", help="Limit the export to one scene in clips.json.")
+    parser.add_argument("--sam3-max-prompts", type=int, default=DEFAULT_SAM3_PROMPT_LIMIT,
+                        help="Maximum object names for sam3-smolvlm. Defaults to 6.")
     args = parser.parse_args()
-    if args.stride < 1:
-        parser.error("--stride must be positive")
+    if min(args.stride, args.sam3_max_prompts) < 1:
+        parser.error("--stride and --sam3-max-prompts must be positive")
     report_path = args.output / "validation.json"
-    if report_path.is_file() and read_json(report_path).get("point_stride_px") != args.stride:
+    previous = read_json(report_path) if report_path.is_file() else {}
+    if previous and previous.get("point_stride_px") != args.stride:
         parser.error("Use the original stride to resume an export, or choose a new output directory.")
     clips = read_json(args.prepared / "clips.json")
+    if args.scene:
+        clips = [clip for clip in clips if f"{clip['dataset']}/{clip['scene']}" == args.scene]
+        if not clips:
+            parser.error(f"Scene {args.scene} is missing from clips.json")
+    backends = dict.fromkeys(args.backend or SEGMENTATION_MODELS)
     missing = []
     for clip in clips:
         path = args.output / "geometry" / clip["dataset"] / clip["scene"]
@@ -133,14 +152,17 @@ def main():
                 predict_depth(clip, args.prepared, path, model, transform)
         del model, transform
 
-    rows = []
+    rows = {(row["dataset"], row["scene"], row["backend"]): row for row in previous.get("scenes", [])
+            if row.get("backend") in SEGMENTATION_MODELS}
     for clip in clips:
-        for backend in ("sam2-yolo26", "sam3"):
-            rows.append(export_clip(clip, args.prepared, args.output, backend, args.stride))
+        for backend in backends:
+            rows[clip["dataset"], clip["scene"], backend] = export_clip(
+                clip, args.prepared, args.output, backend, args.stride, args.sam3_max_prompts
+            )
             gc.collect()
             torch.cuda.empty_cache()
             report = {"depth_model": "depth-pro-2", "depth_mode": "buffered", "window": 12, "overlap": 3,
-                      "point_stride_px": args.stride, "scenes": rows}
+                      "point_stride_px": args.stride, "scenes": list(rows.values())}
             with NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output, delete=False) as temporary:
                 json.dump(report, temporary, indent=2)
                 temporary.write("\n")
