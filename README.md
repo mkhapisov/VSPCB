@@ -63,6 +63,7 @@ The server reads `outputs/*/validation.json` at startup. Keep a run’s PLY and 
 | **Depth model**, **Segmentation model**, scene list | Choose an exported combination. Changing models on the same scene lets you compare its geometry and masks from the same view. Instance IDs belong to their own segmentation run. |
 | **Timeline**, **Play**, **All frames** | Scrub to or play a frame to view its points and synchronized RGB. Select **All frames** to return to the merged scene. The time shown is relative to the clip. |
 | **RGB** | Toggle the source-image panel when the run includes an RGB sequence. |
+| **Pane divider** | Drag the border between the point cloud and RGB to resize the panes. On narrow screens, drag the divider up or down. You can also focus the divider and use the arrow keys. |
 | **Instance**, **Hide unlabeled points** | Isolate a tracked instance or hide points whose instance ID is zero. |
 | **Detail**, **Point size** | Change the display density or size of the points. **Full cloud** uses all exported points. |
 | Mouse and keyboard | Drag to orbit. Right-drag or Shift-drag to pan. Scroll to zoom. Use the arrow keys to orbit, **+** or **−** to zoom, and **Home** to reset. |

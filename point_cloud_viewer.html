@@ -37,13 +37,17 @@
     .view-buttons{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;flex-shrink:0}
     #rgb-toggle{font-size:13px} #rgb-toggle[aria-pressed=true]{background:#243650;border-color:#496991}
     .visuals{display:grid;min-width:0;min-height:0;grid-template-columns:minmax(0,1fr)}
-    .visuals.rgb-open{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+    .visuals.rgb-open{grid-template-columns:minmax(0,var(--cloud-share)) 10px minmax(0,var(--rgb-share))}
+    .pane-divider{display:grid;place-items:center;min-width:0;min-height:0;background:var(--line);
+      cursor:col-resize;touch-action:none;user-select:none;outline-offset:-2px}
+    .pane-divider::after{content:"";width:2px;height:min(32px,50%);border-radius:2px;background:#8496b3}
+    .pane-divider:is(:hover,:focus-visible,.dragging){background:#364968}
+    .pane-divider:is(:hover,:focus-visible,.dragging)::after{background:var(--accent)}
     .viewport{position:relative;min-height:0;overflow:hidden;background:#0c1018}
     canvas{display:block;width:100%;height:100%;position:absolute;inset:0;touch-action:none;cursor:grab}
     canvas.dragging{cursor:grabbing} .viewport.drop-target{outline:2px solid var(--accent);outline-offset:-3px}
-    .rgb-view{display:grid;min-width:0;min-height:0;margin:0;grid-template-rows:auto minmax(0,1fr);
-      border-left:1px solid var(--line);background:#0c1018}
-    .rgb-view figcaption{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 12px;
+    .rgb-view{display:grid;min-width:0;min-height:0;margin:0;grid-template-rows:auto minmax(0,1fr);background:#0c1018}
+    .rgb-view figcaption{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0 8px;padding:8px 12px;
       border-bottom:1px solid var(--line);background:#101826;font-size:13px}
     .rgb-surface{display:grid;position:relative;place-items:center;min-height:0;overflow:hidden}
     .rgb-surface img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:contain}
@@ -62,8 +66,10 @@
       aside{grid-row:2;border-right:0;border-top:1px solid var(--line)} header{padding-inline:16px}
       .toolbar,.footer{padding-inline:14px}.stage{grid-row:1;grid-template-rows:auto minmax(0,1fr) auto}
       main:has(.rgb-open){grid-template-rows:minmax(500px,71dvh) auto}
-      .visuals.rgb-open{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,3fr) minmax(0,2fr)}
-      .rgb-view{border-left:0;border-top:1px solid var(--line)}}
+      .visuals.rgb-open{grid-template-columns:minmax(0,1fr);
+        grid-template-rows:minmax(0,var(--cloud-share)) 16px minmax(0,var(--rgb-share))}
+      .pane-divider{cursor:row-resize}
+      .pane-divider::after{width:min(32px,50%);height:2px}}
   </style>
 </head>
 <body>
@@ -115,6 +121,8 @@
           <canvas id="canvas" tabindex="0" aria-label="3D point cloud. Drag or use arrow keys to rotate. Use plus and minus to zoom."></canvas>
           <p id="status" role="status">Choose a scene or drop a PLY file here.</p>
         </div>
+        <div class="pane-divider" id="pane-divider" role="separator" tabindex="0" aria-label="Point cloud size"
+          aria-controls="viewport" aria-valuemin="20" aria-valuemax="80" hidden></div>
         <figure class="rgb-view" id="rgb-panel" hidden>
           <figcaption><strong>RGB</strong><span class="hint" id="rgb-position"></span></figcaption>
           <div class="rgb-surface" id="rgb-surface"><p class="hint" id="rgb-status">Loading frame…</p></div>
@@ -278,6 +286,9 @@
     const timeline = $("timeline"), frameSlider = $("frame-slider"), timelinePosition = $("timeline-position");
     const play = $("play"), allFrames = $("all-frames"), pointCount = $("count");
     const visuals = $("visuals"), rgbToggle = $("rgb-toggle"), rgbPanel = $("rgb-panel");
+    const paneDivider = $("pane-divider"), stackedPanes = matchMedia("(max-width: 660px)");
+    const minPaneShare = Number(paneDivider.getAttribute("aria-valuemin"));
+    const maxPaneShare = Number(paneDivider.getAttribute("aria-valuemax"));
     const rgbPosition = $("rgb-position"), rgbSurface = $("rgb-surface"), rgbStatus = $("rgb-status");
     const defaultDepthModel = "depth-pro-2";
     const defaultSegmentationModel = "sam3-smolvlm";
@@ -287,6 +298,7 @@
     let renderer, worker, source, data, counts, instanceBounds, home, camera, pendingCamera, drag, job = 0, frame = 0;
     let selectedFrame = null, playback = 0;
     let rgbEnabled = true, rgbWanted = -1;
+    let cloudShare = 60, paneDrag;
     const rgbImages = new Map();
 
     const add = (a, b) => a.map((x, i) => x + b[i]);
@@ -520,9 +532,24 @@
       for (let i = rgbWanted + 1; i < Math.min(length, rgbWanted + 1 + lookAhead); i++) loadRgb(i);
     }
 
+    function resizePanes(share) {
+      cloudShare = clamp(share, minPaneShare, maxPaneShare);
+      const rgbShare = 100 - cloudShare;
+      visuals.style.setProperty("--cloud-share", `${cloudShare}fr`);
+      visuals.style.setProperty("--rgb-share", `${rgbShare}fr`);
+      const percent = Math.round(cloudShare);
+      paneDivider.setAttribute("aria-valuenow", String(percent));
+      paneDivider.setAttribute("aria-valuetext", `${percent}% point cloud, ${100 - percent}% RGB`);
+    }
+
+    function updatePaneDividerOrientation() {
+      paneDivider.setAttribute("aria-orientation", stackedPanes.matches ? "horizontal" : "vertical");
+    }
+
     function updateRgbPanel() {
       rgbToggle.hidden = !source?.rgb_sequence;
       rgbPanel.hidden = rgbToggle.hidden || !rgbEnabled;
+      paneDivider.hidden = rgbPanel.hidden;
       rgbToggle.setAttribute("aria-pressed", String(!rgbPanel.hidden));
       visuals.classList.toggle("rgb-open", !rgbPanel.hidden);
       showRgb(Number(frameSlider.value));
@@ -778,6 +805,41 @@
     });
     play.addEventListener("click", togglePlayback);
     rgbToggle.addEventListener("click", () => { rgbEnabled = !rgbEnabled; updateRgbPanel(); });
+    resizePanes(cloudShare);
+    updatePaneDividerOrientation();
+    stackedPanes.addEventListener("change", updatePaneDividerOrientation);
+    paneDivider.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || paneDrag) return;
+      const axis = stackedPanes.matches ? "clientY" : "clientX";
+      const dimension = stackedPanes.matches ? "height" : "width";
+      const length = visuals.getBoundingClientRect()[dimension] - paneDivider.getBoundingClientRect()[dimension];
+      if (length <= 0) return;
+      paneDrag = {pointerId: event.pointerId, axis, start: event[axis], length, share: cloudShare};
+      paneDivider.setPointerCapture(event.pointerId);
+      paneDivider.focus({preventScroll: true});
+      paneDivider.classList.add("dragging");
+      event.preventDefault();
+    });
+    paneDivider.addEventListener("pointermove", event => {
+      if (paneDrag?.pointerId !== event.pointerId) return;
+      const {axis, start, length, share} = paneDrag;
+      resizePanes(share + 100 * (event[axis] - start) / length);
+    });
+    paneDivider.addEventListener("lostpointercapture", event => {
+      if (paneDrag?.pointerId !== event.pointerId) return;
+      paneDrag = null;
+      paneDivider.classList.remove("dragging");
+    });
+    paneDivider.addEventListener("keydown", event => {
+      const previous = stackedPanes.matches ? "ArrowUp" : "ArrowLeft";
+      const next = stackedPanes.matches ? "ArrowDown" : "ArrowRight";
+      if (event.key === previous) resizePanes(cloudShare - 2);
+      else if (event.key === next) resizePanes(cloudShare + 2);
+      else if (event.key === "Home") resizePanes(minPaneShare);
+      else if (event.key === "End") resizePanes(maxPaneShare);
+      else return;
+      event.preventDefault();
+    });
     size.addEventListener("input", () => { $("size-value").value = `${Number(size.value).toFixed(1)} px`; redraw(); });
     filter.addEventListener("change", () => { resetView(); showCount(); });
     hide.addEventListener("change", () => { showCount(); redraw(); });
