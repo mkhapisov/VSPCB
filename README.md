@@ -5,7 +5,7 @@ VSPCB turns RGB video into a segmented 3D point cloud for an entire scene. It pr
 | Stage | Models and data |
 | --- | --- |
 | Geometry | **Depth Pro 2** is the viewer default. It predicts metric depth in video mode, then the pipeline back-projects depth using the camera intrinsics. **MoGe-3** supplies camera-space XYZ directly. The exporter uses those predicted points and applies the scene poses. |
-| Segmentation | **SAM 3.1 + SmolVLM** is the viewer default. SmolVLM discovers object names from RGB, and SAM 3.1 finds and tracks the named objects. **SAM2 + YOLO-World** uses the discovered names as its detector vocabulary and passes boxes to the SAM2 video tracker. |
+| Segmentation | **SAM 3.1 + SmolVLM** is the viewer default. SmolVLM discovers object names from RGB, and SAM 3.1 finds and tracks the named objects. **SAM2.1 + YOLO-World** uses the discovered names as its detector vocabulary and passes boxes to the SAM2.1 video tracker. |
 | Scene export | A binary PLY stores the combined scene with per-vertex color and instance IDs. Metadata records the point range and source RGB image for each frame. |
 
 A merged cloud accumulates observations across time, so moving people and objects may appear along their paths. Use the timeline to inspect their position in one frame.
@@ -44,7 +44,7 @@ The gallery covers 15 scenes and 1,367 source frames. Each image shows both back
 | IndoorActionDataset | `Living room walking` | 112 | [Compare](docs/images/comparison/indooractiondataset-living-room-walking-depth-pro-2.jpg) | [Compare](docs/images/comparison/indooractiondataset-living-room-walking-moge-3.jpg) |
 <!-- scene-gallery:end -->
 
-The SAM2 + YOLO-World view of DDAD `000178` shows unlabeled geometry because YOLO-World yielded no tracks at the saved confidence threshold.
+The SAM2.1 + YOLO-World view of DDAD `000178` shows unlabeled geometry because YOLO-World yielded no tracks at the saved confidence threshold.
 
 ## Open the browser viewer
 
@@ -75,7 +75,7 @@ The depth benchmark covers the local IRS test split, DDAD validation front camer
 
 **δ₁ (delta1)** is the percentage of scored depth pixels where `max(prediction / reference, reference / prediction) < 1.25`. The JSON stores it as `delta_1`.
 
-The mask benchmark covers all 30 clips in the local DAVIS 2017 validation split. SAM 3.1 + SmolVLM and SAM2 + YOLO-World use the same six or fewer names from five RGB samples per clip. SAM 3.1 finds and tracks the named objects with its video text-grounding model. In the SAM2 pipeline, YOLO-World locates the objects and SAM2 tracks their masks. RGB is capped at 960 pixels wide, and ground-truth annotations are used for scoring. Foreground IoU and one-to-one matched-track IoU are averaged equally across clips. [DAVIS 2017 evaluation resources](https://davischallenge.org/davis2017/code.html)
+The mask benchmark covers all 30 clips in the local DAVIS 2017 validation split. SAM 3.1 + SmolVLM and SAM2.1 + YOLO-World use the same six or fewer names from five RGB samples per clip. SAM 3.1 finds and tracks the named objects with its video text-grounding model. In the SAM2.1 pipeline, YOLO-World locates the objects and SAM2.1 tracks their masks. RGB is capped at 960 pixels wide, and ground-truth annotations are used for scoring. Foreground IoU and one-to-one matched-track IoU are averaged equally across clips. [DAVIS 2017 evaluation resources](https://davischallenge.org/davis2017/code.html)
 
 **Video-mask mAP** uses class-agnostic tracks. Each track is ranked by its highest YOLO-World box confidence or SAM 3.1 text-grounding confidence. Predictions match annotated tracks in the same clip using mask IoU pooled over time. The score averages 101-point interpolated AP across ten IoU thresholds from 0.50 to 0.95. [YouTube-VIS metric](https://youtube-vos.org/dataset/vis/) · [COCO interpolation](https://github.com/cocodataset/cocoapi/blob/master/PythonAPI/pycocotools/cocoeval.py)
 
@@ -93,7 +93,7 @@ The prepared IRS, DDAD, and KITTI copies supply depth labels. The DAVIS copy sup
 
 | Instance-mask dataset | Pipeline | Evaluated clips | Evaluated frames | Foreground IoU ↑ | Matched-track IoU ↑ | Video-mask mAP ↑ |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| DAVIS 2017 val | SAM2 + YOLO-World | 30 / 30 | 1,999 / 1,999 | 54.47% | 50.71% | 20.67% |
+| DAVIS 2017 val | SAM2.1 + YOLO-World | 30 / 30 | 1,999 / 1,999 | 54.47% | 50.71% | 20.67% |
 | DAVIS 2017 val | SAM 3.1 + SmolVLM | 30 / 30 | 1,999 / 1,999 | 29.63% | 60.23% | 27.66% |
 <!-- full-validation:end -->
 
@@ -141,14 +141,14 @@ AbsRel averages the absolute error divided by reference depth. RMSE is in meters
 
 ### DAVIS instance segmentation
 
-The two viewer clips contain 136 annotated frames. Both pipelines start with names discovered by SmolVLM. SAM 3.1 takes the names as text prompts, and SAM2 takes boxes detected by YOLO-World. Foreground IoU scores the union of the masks. Matched-track IoU uses one-to-one matches of video masks, with unmatched reference tracks scored as zero. Void pixels are ignored. [DAVIS dataset and evaluation paper](https://openaccess.thecvf.com/content_cvpr_2016/html/Perazzi_A_Benchmark_Dataset_CVPR_2016_paper.html)
+The two viewer clips contain 136 annotated frames. Both pipelines start with names discovered by SmolVLM. SAM 3.1 takes the names as text prompts, and SAM2.1 takes boxes detected by YOLO-World. Foreground IoU scores the union of the masks. Matched-track IoU uses one-to-one matches of video masks, with unmatched reference tracks scored as zero. Void pixels are ignored. [DAVIS dataset and evaluation paper](https://openaccess.thecvf.com/content_cvpr_2016/html/Perazzi_A_Benchmark_Dataset_CVPR_2016_paper.html)
 
 <!-- davis-viewer-clips:begin -->
 | DAVIS clip | Frames | Segmentation | Foreground IoU ↑ | Matched-track IoU ↑ |
 | --- | ---: | --- | ---: | ---: |
-| `breakdance` | 84 | SAM2 + YOLO-World | 0.00% | 0.00% |
+| `breakdance` | 84 | SAM2.1 + YOLO-World | 0.00% | 0.00% |
 | `breakdance` | 84 | SAM 3.1 + SmolVLM | 11.26% | 96.33% |
-| `crossing` | 52 | SAM2 + YOLO-World | 62.29% | 42.24% |
+| `crossing` | 52 | SAM2.1 + YOLO-World | 62.29% | 42.24% |
 | `crossing` | 52 | SAM 3.1 + SmolVLM | 23.92% | 95.22% |
 <!-- davis-viewer-clips:end -->
 
@@ -189,7 +189,7 @@ Put the weights for the selected models in the paths below relative to the repos
 | Depth Pro 2 H+ | `checkpoints/depthpro2-h-eivtm5w7m5.pt` | [Depth Pro 2](https://github.com/apple-aiml-research/ml-depth-pro-2) | [H+ checkpoint](https://ml-site.cdn-apple.com/models/depth-pro-2/depthpro2-h-eivtm5w7m5.pt) |
 | Depth Pro 2 focal-length head | `checkpoints/depthpro2-fov-ew55zg4kq7.pt` | [Depth Pro 2](https://github.com/apple-aiml-research/ml-depth-pro-2) | [Focal-length checkpoint](https://ml-site.cdn-apple.com/models/depth-pro-2/depthpro2-fov-ew55zg4kq7.pt) |
 | YOLO-World v2 Small | `checkpoints/yolov8s-worldv2.pt` | [YOLO-World](https://github.com/AILab-CVC/YOLO-World) · [Ultralytics implementation](https://github.com/ultralytics/ultralytics) | [Ultralytics checkpoint](https://github.com/ultralytics/assets/releases/download/v8.3.0/yolov8s-worldv2.pt) |
-| SAM 2.1 Hiera Large | `checkpoints/sam2.1_hiera_large.pt` | [SAM 2](https://github.com/facebookresearch/sam2) | [SAM 2 checkpoint download script](https://github.com/facebookresearch/sam2/blob/main/checkpoints/download_ckpts.sh) |
+| SAM2.1 Hiera Large | `checkpoints/sam2.1_hiera_large.pt` | [SAM 2](https://github.com/facebookresearch/sam2) | [Checkpoint download script](https://github.com/facebookresearch/sam2/blob/main/checkpoints/download_ckpts.sh) |
 | SAM 3.1 Multiplex | `checkpoints/sam3/sam3.1_multiplex.pt` | [SAM 3](https://github.com/facebookresearch/sam3) | Request access and sign in to download the file. [SAM 3.1 checkpoints](https://huggingface.co/facebook/sam3.1) |
 | SmolVLM-256M-Instruct | `checkpoints/smolvlm-256m/` (optional) | [SmolVLM](https://github.com/huggingface/smollm) | [SmolVLM-256M-Instruct files](https://huggingface.co/HuggingFaceTB/SmolVLM-256M-Instruct/tree/main) |
 | MoGe-3 ViT-G | `checkpoints/moge3_vitg.pt` | [MoGe](https://github.com/microsoft/MoGe) | Download `model.pt` and save it under the local name. [MoGe-3 ViT-G files](https://huggingface.co/Ruicheng/moge-3-vitg/tree/main) |
@@ -223,7 +223,7 @@ Use the isolated Triton directory in the PowerShell session that runs MoGe-3. Se
 - **DAVIS** reads `DAVIS-2017-trainval-Full-Resolution/DAVIS/JPEGImages/Full-Resolution`. The selected DAVIS and IndoorActionDataset clips use identity poses and estimated intrinsics. Treat their scene geometry as approximate.
 - **DynamicReplica** is excluded from the browser catalog. You can open an existing DynamicReplica PLY through **Open PLY**.
 
-Run preparation first, then build the Depth Pro 2 and segmentation results. The default comparison uses the [SmolVLM setup](#discover-text-prompts-with-smolvlm) and the [YOLO-World setup](#prompt-sam2-with-yolo-world-boxes).
+Run preparation first, then build the Depth Pro 2 and segmentation results. The default comparison uses the [SmolVLM setup](#discover-text-prompts-with-smolvlm) and the [YOLO-World setup](#prompt-sam21-with-yolo-world-boxes).
 
 ```powershell
 $python = ".\.venv\Scripts\python.exe"
@@ -299,7 +299,7 @@ Without `--poses`, a multiframe sequence exports one PLY per frame to an output 
 
 ### Segment the video and transfer the labels to 3D
 
-Use the same RGB, depth, intrinsics, and poses. Choose `--backend sam3-smolvlm` for SAM 3.1 with automatic text prompts or `--backend sam2-yolo-world` for SAM2 with detector boxes. The standalone script defaults to `sam2-yolo-world`.
+Use the same RGB, depth, intrinsics, and poses. Choose `--backend sam3-smolvlm` for SAM 3.1 with automatic text prompts or `--backend sam2-yolo-world` for SAM2.1 with detector boxes. The standalone script defaults to `sam2-yolo-world`.
 
 A posed [segment_point_cloud.py](segment_point_cloud.py) run writes `scene.ply`, `objects.json`, `frame_offsets.json`, and `masks/*.npz`. Each mask stores a pixel grid under `instance_id`. Zero denotes background or an unlabeled pixel. Use `--colors rgb` to retain the original RGB as the PLY vertex colors while keeping its instance IDs.
 
@@ -321,11 +321,11 @@ Use `--vlm-samples` to inspect more RGB frames and `--sam3-max-prompts` to chang
 & $python -B .\build_viewer_clips.py .\outputs\expanded_scene_inputs --scene 'IRS/ArchvizKitchen_T1' --backend sam3-smolvlm --sam3-max-prompts 6 --output .\outputs\expanded_scene_depthpro2
 ```
 
-The builder reuses Depth Pro 2 geometry and any saved SAM2 + YOLO-World prompt discovery for the scene. The **SAM 3.1 + SmolVLM** option appears after you restart the viewer. For more control over the concept list, [sam3_auto_prompts.py](sam3_auto_prompts.py) accepts a local VLM checkpoint with `--model`, repeated `--exclude-concept` options, and a separate `--max-prompts` limit. Its output appears as a separate viewer example.
+The builder reuses Depth Pro 2 geometry and any saved SAM2.1 + YOLO-World prompt discovery for the scene. The **SAM 3.1 + SmolVLM** option appears after you restart the viewer. For more control over the concept list, [sam3_auto_prompts.py](sam3_auto_prompts.py) accepts a local VLM checkpoint with `--model`, repeated `--exclude-concept` options, and a separate `--max-prompts` limit. Its output appears as a separate viewer example.
 
-### Prompt SAM2 with YOLO-World boxes
+### Prompt SAM2.1 with YOLO-World boxes
 
-The `sam2-yolo-world` backend gives the names from SmolVLM to YOLO-World as its clip vocabulary. ByteTrack links the boxes over time. SAM2 propagates masks through 16 new frames per window and carries masks through the one-frame overlap. Use the same `--vlm-samples` and `--reuse-prompts` options to control discovery. YOLO-World uses CLIP to encode the supplied text. [Ultralytics YOLO-World](https://docs.ultralytics.com/models/yolo-world/) · [SAM2 video inference](https://github.com/facebookresearch/sam2) · [Ultralytics CLIP fork](https://github.com/ultralytics/CLIP) · [ByteTrack](https://github.com/FoundationVision/ByteTrack)
+The `sam2-yolo-world` backend gives the names from SmolVLM to YOLO-World as its clip vocabulary. ByteTrack links the boxes over time. SAM2.1 propagates masks through 16 new frames per window and carries masks through the one-frame overlap. Use the same `--vlm-samples` and `--reuse-prompts` options to control discovery. YOLO-World uses CLIP to encode the supplied text. [Ultralytics YOLO-World](https://docs.ultralytics.com/models/yolo-world/) · [SAM2.1 video inference](https://github.com/facebookresearch/sam2) · [Ultralytics CLIP fork](https://github.com/ultralytics/CLIP) · [ByteTrack](https://github.com/FoundationVision/ByteTrack)
 
 ```powershell
 & $python -m pip install 'git+https://github.com/ultralytics/CLIP.git@7ffa84b3bfa40c42ecc1c77147a855e69cb2dd40'
