@@ -65,6 +65,7 @@ The server reads `outputs/*/validation.json` at startup. Keep a run’s PLY and 
 | **RGB** | Toggle the source-image panel when the run includes an RGB sequence. |
 | **Pane divider** | Drag the border between the point cloud and RGB to resize the panes. On narrow screens, drag the divider up or down. You can also focus the divider and use the arrow keys. |
 | **Instance**, **Hide unlabeled points** | Isolate a tracked instance or hide points whose instance ID is zero. |
+| **Color legend** | Match point colors to instance numbers and class names from `objects.json` in saved scenes. Each tracked instance can have its own color, even when several share a class. A standalone PLY with instance IDs shows instance numbers. |
 | **Detail**, **Point size** | Change the display density or size of the points. **Full cloud** uses all exported points. |
 | Mouse and keyboard | Drag to orbit. Right-drag or Shift-drag to pan. Scroll to zoom. Use the arrow keys to orbit, **+** or **−** to zoom, and **Home** to reset. |
 

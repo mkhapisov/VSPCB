@@ -46,6 +46,15 @@
     .viewport{position:relative;min-height:0;overflow:hidden;background:#0c1018}
     canvas{display:block;width:100%;height:100%;position:absolute;inset:0;touch-action:none;cursor:grab}
     canvas.dragging{cursor:grabbing} .viewport.drop-target{outline:2px solid var(--accent);outline-offset:-3px}
+    .color-legend{position:absolute;bottom:10px;left:10px;width:max-content;max-width:min(235px,calc(100% - 20px));
+      max-height:min(65%,220px);overflow:auto;overscroll-behavior:contain;font-size:12px;
+      border:1px solid var(--line);border-radius:var(--radius);background:var(--panel)}
+    .color-legend summary{position:sticky;top:0;padding:7px 10px;background:var(--panel);cursor:pointer;font-weight:650}
+    .color-legend summary:focus-visible{outline-offset:-3px}
+    .color-legend ul{display:grid;gap:5px;margin:0;padding:0 10px 8px;list-style:none}
+    .color-legend li{display:flex;align-items:center;gap:7px;overflow-wrap:anywhere}
+    .color-swatch{flex:0 0 12px;height:12px;border:1px solid #ffffff40;border-radius:3px}
+    #legend-note{padding:0 10px 8px}
     .rgb-view{display:grid;min-width:0;min-height:0;margin:0;grid-template-rows:auto minmax(0,1fr);background:#0c1018}
     .rgb-view figcaption{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0 8px;padding:8px 12px;
       border-bottom:1px solid var(--line);background:#101826;font-size:13px}
@@ -120,6 +129,11 @@
         <div class="viewport" id="viewport">
           <canvas id="canvas" tabindex="0" aria-label="3D point cloud. Drag or use arrow keys to rotate. Use plus and minus to zoom."></canvas>
           <p id="status" role="status">Choose a scene or drop a PLY file here.</p>
+          <details class="color-legend" id="color-legend" open hidden>
+            <summary>Color legend</summary>
+            <ul id="legend-items"></ul>
+            <p class="hint" id="legend-note" hidden>Some instances have varying point colors.</p>
+          </details>
         </div>
         <div class="pane-divider" id="pane-divider" role="separator" tabindex="0" aria-label="Point cloud size"
           aria-controls="viewport" aria-valuemin="20" aria-valuemax="80" hidden></div>
@@ -204,6 +218,8 @@
       const coordFields = [fields.get("x"), fields.get("y"), fields.get("z")];
       const colorFields = [fields.get("red"), fields.get("green"), fields.get("blue")];
       const label = fields.get("instance_id");
+      const hasInstanceColors = Boolean(label) && colorFields.every(Boolean);
+      const colors = new Map();
       let kept = 0, nextLine = 0, row = 0;
       const frames = frameOffsets?.at(-1) === vertices
         ? frameOffsets.slice(1).map((end, i) => ({kept: 0, vertices: end - frameOffsets[i], counts: new Map()})) : [];
@@ -236,6 +252,11 @@
           rgb[offset + c] = Math.max(0, Math.min(255, value));
         }
         const id = label ? Math.max(0, read(label)) >>> 0 : 0;
+        if (hasInstanceColors) {
+          const color = rgb[offset] * 65536 + rgb[offset + 1] * 256 + rgb[offset + 2];
+          const previous = colors.get(id);
+          if (previous !== null && previous !== color) colors.set(id, previous === undefined ? color : null);
+        }
         ids[kept++] = id;
         counts.set(id, (counts.get(id) || 0) + 1);
         if (frames.length) {
@@ -251,7 +272,7 @@
         current.first = first;
         first += current.kept;
       }
-      return {xyz, rgb, ids, counts: [...counts], kept, vertices, frames, labeled: Boolean(label)};
+      return {xyz, rgb, ids, counts: [...counts], colors, kept, vertices, frames, labeled: Boolean(label)};
     }
 
     self.onmessage = async ({data}) => {
@@ -282,6 +303,7 @@
     const $ = id => document.getElementById(id);
     const canvas = $("canvas"), viewport = $("viewport"), statusMessage = $("status");
     const reset = $("reset"), hide = $("hide"), filter = $("instance"), detail = $("detail"), size = $("size");
+    const colorLegend = $("color-legend"), legendItems = $("legend-items"), legendNote = $("legend-note");
     const depthModel = $("depth-model"), backend = $("backend"), sceneList = $("scenes");
     const timeline = $("timeline"), frameSlider = $("frame-slider"), timelinePosition = $("timeline-position");
     const play = $("play"), allFrames = $("all-frames"), pointCount = $("count");
@@ -598,13 +620,29 @@
       showRgb(start);
     }
 
-    function showInstances(keepSelection) {
+    function showInstances(keepSelection, colors) {
       const previous = keepSelection ? filter.value : "-1";
       const names = new Map((source.objects || []).map(object => [object.instance_id, object.class_name]));
       filter.replaceChildren(new Option("All instances", "-1"));
-      for (const id of [...counts.keys()].filter(id => id > 0).sort((a,b) => a-b)) {
-        filter.add(new Option(names.get(id) ? `${names.get(id)} #${id}` : `Instance #${id}`, id));
+      const entries = [];
+      for (const id of [...counts.keys()].sort((a, b) => a - b)) {
+        const name = names.get(id);
+        const label = id === 0 ? "Unlabeled" : name ? `${name} #${id}` : `Instance #${id}`;
+        if (id > 0) filter.add(new Option(label, id));
+        const color = colors.get(id);
+        if (typeof color !== "number") continue;
+        const entry = document.createElement("li");
+        const swatch = document.createElement("span");
+        swatch.className = "color-swatch";
+        swatch.setAttribute("aria-hidden", "true");
+        swatch.style.backgroundColor = `#${color.toString(16).padStart(6, "0")}`;
+        entry.append(swatch, label);
+        entries.push(entry);
       }
+      legendItems.replaceChildren(...entries);
+      legendItems.hidden = !entries.length;
+      legendNote.hidden = ![...colors.values()].includes(null);
+      colorLegend.hidden = !entries.length && legendNote.hidden;
       if ([...filter.options].some(option => option.value === previous)) filter.value = previous;
       filter.disabled = filter.options.length < 2;
       hide.disabled = !data.labeled;
@@ -622,7 +660,7 @@
         counts = new Map(result.counts);
         instanceBounds = fitInstances(result);
         const previousSelection = filter.value;
-        showInstances(keepCamera);
+        showInstances(keepCamera, result.colors);
         if (!keepCamera) {
           home = fit(result, source.camera);
           if (pendingCamera) camera = pendingCamera;
@@ -665,6 +703,7 @@
       source = meta;
       updateRgbPanel();
       home = camera = data = null;
+      colorLegend.hidden = true;
       if (!switchingModel) hide.checked = false;
       hide.disabled = filter.disabled = detail.disabled = reset.disabled = true;
       filter.replaceChildren(new Option("All instances", "-1"));
